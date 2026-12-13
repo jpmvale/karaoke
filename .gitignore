@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+data/
+*.tsbuildinfo
+__pycache__/
+*.egg-info/
+.venv/
+models/

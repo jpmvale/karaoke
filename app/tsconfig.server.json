@@ -1,0 +1,19 @@
+{
+  // O servidor roda direto com o "type stripping" do Node (sem build), por isso:
+  // imports relativos com extensão .ts e nada de enum/namespace.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "tsBuildInfoFile": "./node_modules/.tmp/server.tsbuildinfo"
+  },
+  "include": ["src/server", "src/shared"]
+}

@@ -1,0 +1,50 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f0f14;
+  --card: #1a1a22;
+  --line: #2a2a35;
+  --fg: #ececf1;
+  --muted: #8b8b99;
+  --accent: #e0457b;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+body { margin: 0; }
+.app { max-width: 880px; margin: 0 auto; padding: 16px; }
+header { padding: 8px 0 16px; }
+.logo { color: var(--fg); text-decoration: none; font-weight: 700; font-size: 1.2rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+.muted { color: var(--muted); }
+.small { font-size: 0.85rem; }
+.error { color: #ff6b6b; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; margin-top: 0; }
+input[type="text"], input:not([type]), input[type="file"] { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+button, .button { background: var(--line); color: var(--fg); border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; text-decoration: none; font: inherit; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.danger { background: transparent; color: #ff6b6b; }
+.upload button, .button { background: var(--accent); }
+.row { display: flex; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+.row input { flex: 1; min-width: 180px; }
+.songs { list-style: none; padding: 0; }
+.song { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.lyrics { height: 45vh; overflow-y: auto; text-align: center; font-size: 1.5rem; line-height: 1.5; }
+.lyrics p { margin: 10px 0; color: var(--muted); transition: color 0.2s, transform 0.2s; }
+.lyrics p.past { opacity: 0.5; }
+.lyrics p.active { color: var(--fg); font-weight: 700; transform: scale(1.05); }
+.lyrics .plain { font: inherit; font-size: 1.1rem; white-space: pre-wrap; }
+.transport { display: flex; align-items: center; gap: 12px; }
+.transport input[type="range"] { flex: 1; }
+.play { font-size: 1.4rem; width: 52px; height: 52px; border-radius: 50%; background: var(--accent); }
+.time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.mixer { display: grid; gap: 10px; }
+.stem { display: grid; grid-template-columns: 44px 130px 1fr 48px; align-items: center; gap: 8px; }
+.stem.is-muted .stem-name { color: var(--muted); text-decoration: line-through; }
+.mute { padding: 6px; background: transparent; font-size: 1.2rem; }
+header { display: flex; justify-content: space-between; align-items: center; }
+button.link { background: transparent; color: var(--muted); }
+.login { max-width: 360px; margin: 10vh auto; display: grid; gap: 12px; }
+.login button { background: var(--accent); }
+input[type="password"] { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
