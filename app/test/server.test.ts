@@ -290,6 +290,42 @@ describe("YouTube", () => {
   });
 });
 
+describe("importação de biblioteca", () => {
+  const id = "11111111-2222-3333-4444-555555555555";
+  const imp = (method: string, url: string, body?: BodyInit, json = false) =>
+    app.request(`/api/worker/import${url}`, {
+      method,
+      body,
+      headers: { Authorization: "Bearer token-do-worker", ...(json ? { "content-type": "application/json" } : {}) },
+    });
+
+  test("exige o token do worker", async () => {
+    const r = await app.request("/api/worker/import/songs", { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+    assert.equal(r.status, 401);
+  });
+
+  test("cria a música com letra e arquivos, e é idempotente", async () => {
+    const song = { id, title: "Importada", artist: "Origem", mode: "karaoke", status: "done", stems: '["vocals","instrumental"]', requested_by: "id-de-outra-instalacao", coluna_que_nao_existe: 1 };
+    const lyrics = { song_id: id, status: "manual", synced: "[00:01.00]oi", plain: "oi" };
+    let r = await imp("POST", "/songs", JSON.stringify({ song, lyrics }), true);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).created, true);
+    for (const name of ["original.mp3", "stems/vocals.mp3", "stems/instrumental.mp3"]) {
+      assert.equal((await imp("PUT", `/songs/${id}/files/${name}`, mp3(9))).status, 200, name);
+    }
+    assert.equal((await imp("PUT", `/songs/${id}/files/karaoke.db`, mp3(9))).status, 400);
+    assert.equal((await imp("POST", `/songs/${id}/done`)).status, 200);
+    r = await imp("POST", "/songs", JSON.stringify({ song, lyrics }), true);
+    assert.equal((await r.json()).created, false);
+
+    const got = await admin.req("GET", `/api/songs/${id}`);
+    assert.equal(got.json.title, "Importada");
+    assert.equal(got.json.requested_by, "admin");
+    assert.ok(got.json.bytes > 0);
+    assert.equal((await admin.req("GET", `/api/songs/${id}/lyrics`)).json.plain, "oi");
+  });
+});
+
 describe("utilitários", () => {
   test("reconhece formatos de áudio pelo conteúdo", () => {
     const b = (s: string, pad = 16) => {

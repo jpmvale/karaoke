@@ -128,6 +128,18 @@ Para atualizar: `git pull && docker compose up -d --build`.
 Depois, no PC, troque `SERVER_URL` no `worker/.env` para `https://seu-dominio` e reinicie o worker.
 O PC só faz conexões de saída, então não precisa abrir porta nenhuma no roteador.
 
+### Levar a biblioteca de uma instalação para outra
+
+Para copiar as músicas do servidor local do PC para a VPS (ou entre duas instalações), rode no PC, com o
+venv do worker ativo:
+
+```powershell
+python scripts\importar_biblioteca.py --dados ..\app\data --servidor https://seu-dominio --token <WORKER_TOKEN da VPS>
+```
+
+Vão música, letra, capa, original e faixas separadas. Músicas que já existem no destino são puladas;
+favoritos, playlists e histórico não vão (as contas das duas instalações são diferentes).
+
 ## Usando
 
 1. **Pedir música**: envie um arquivo (MP3, FLAC, WAV, M4A, AAC ou OGG; dá para arrastar para a página) ou

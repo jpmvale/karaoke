@@ -21,6 +21,7 @@ import { body, clean } from "./routes/common.ts";
 import { libraryRoutes } from "./routes/library.ts";
 import { remoteRoutes } from "./routes/remote.ts";
 import { songsRoutes } from "./routes/songs.ts";
+import { importRoutes } from "./routes/import.ts";
 import { worker } from "./routes/worker.ts";
 import type { WorkerStatus } from "../shared/types.ts";
 
@@ -98,6 +99,7 @@ app.post("/api/invites/:token", async (c) => {
 });
 
 // ---------- Worker do PC (token próprio) ----------
+app.route("/api/worker/import", importRoutes);
 app.route("/api/worker", worker);
 
 // ---------- Site (exige login) ----------
