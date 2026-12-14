@@ -37,6 +37,10 @@ function clientIp(c: Context): string {
   }
 }
 
+// ---------- Saúde (sem login) ----------
+// Lida pelo healthcheck do Docker e pelas sondas da VPS; `version` é o commit publicado.
+app.get("/api/health", (c) => c.json({ status: "ok", version: process.env.APP_VERSION ?? "dev" }));
+
 // ---------- Sessão ----------
 app.post("/api/login", async (c) => {
   const ip = clientIp(c);
