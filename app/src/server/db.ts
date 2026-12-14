@@ -2,11 +2,11 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
-import type { SeparationMode, Song, SongStatus, StemName } from "../shared/types.ts";
+import type { Role, SeparationMode, Song, SongStatus, StemName, User } from "../shared/types.ts";
 
 mkdirSync(config.dataDir, { recursive: true });
 export const db = new DatabaseSync(path.join(config.dataDir, "karaoke.db"));
-db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
 
 /** Migrações em ordem; a posição no array é a versão. Só acrescente no fim. */
 const MIGRATIONS = [
@@ -23,6 +23,21 @@ const MIGRATIONS = [
      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
    );
    CREATE INDEX songs_status_created ON songs (status, created_at);`,
+  `CREATE TABLE users (
+     id             TEXT PRIMARY KEY,
+     username       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+     password_hash  TEXT NOT NULL,
+     role           TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+     created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+   );
+   ALTER TABLE songs ADD COLUMN requested_by TEXT REFERENCES users (id) ON DELETE SET NULL;
+   CREATE TABLE worker_state (
+     id               INTEGER PRIMARY KEY CHECK (id = 1),
+     last_seen        TEXT,
+     gpu              TEXT,
+     current_song_id  TEXT
+   );
+   INSERT INTO worker_state (id) VALUES (1);`,
 ];
 
 const { user_version: current } = db.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -33,38 +48,51 @@ for (let v = current; v < MIGRATIONS.length; v++) {
   db.exec("COMMIT");
 }
 
-interface SongRow {
-  id: string;
-  title: string;
-  artist: string;
-  duration: number | null;
-  mode: SeparationMode;
-  status: SongStatus;
-  error: string | null;
+const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
+
+// ---------------- Músicas ----------------
+
+interface SongRow extends Omit<Song, "stems" | "requested_by" | "queue_position"> {
   stems: string;
-  created_at: string;
+  requested_by: string | null;
+  queue_position: number | null;
 }
 const toSong = (r: SongRow): Song => ({ ...r, stems: JSON.parse(r.stems) as StemName[] });
-const COLS = "id, title, artist, duration, mode, status, error, stems, created_at";
 
-/** Um job "processing" sem resposta por esse tempo volta para a fila (PC desligou no meio, etc.). */
-const STALE_CLAIM_MINUTES = 30;
+const SELECT_SONGS = `
+  SELECT s.id, s.title, s.artist, s.duration, s.mode, s.status, s.error, s.stems, s.created_at,
+         u.username AS requested_by,
+         CASE WHEN s.status = 'queued'
+              THEN (SELECT COUNT(*) FROM songs q WHERE q.status = 'queued' AND q.created_at <= s.created_at)
+         END AS queue_position
+  FROM songs s LEFT JOIN users u ON u.id = s.requested_by`;
+
+/** Um job "processing" sem heartbeat por esse tempo volta para a fila (o worker renova a cada 10s). */
+const STALE_CLAIM_MINUTES = 2;
 
 export const songs = {
   list(): Song[] {
-    return (db.prepare(`SELECT ${COLS} FROM songs ORDER BY created_at DESC`).all() as unknown as SongRow[]).map(toSong);
+    return (db.prepare(`${SELECT_SONGS} ORDER BY s.created_at DESC`).all() as unknown as SongRow[]).map(toSong);
   },
   get(id: string): Song | undefined {
-    const r = db.prepare(`SELECT ${COLS} FROM songs WHERE id = ?`).get(id) as unknown as SongRow | undefined;
+    const r = db.prepare(`${SELECT_SONGS} WHERE s.id = ?`).get(id) as unknown as SongRow | undefined;
     return r && toSong(r);
   },
-  create(s: { id: string; title: string; artist: string; duration: number | null; mode: SeparationMode }) {
-    db.prepare(`INSERT INTO songs (id, title, artist, duration, mode) VALUES (?, ?, ?, ?, ?)`).run(
-      s.id, s.title, s.artist, s.duration, s.mode,
+  ownerId(id: string): string | null | undefined {
+    const r = db.prepare(`SELECT requested_by FROM songs WHERE id = ?`).get(id) as { requested_by: string | null } | undefined;
+    return r?.requested_by;
+  },
+  create(s: { id: string; title: string; artist: string; duration: number | null; mode: SeparationMode; userId: string }) {
+    db.prepare(`INSERT INTO songs (id, title, artist, duration, mode, requested_by) VALUES (?, ?, ?, ?, ?, ?)`).run(
+      s.id, s.title, s.artist, s.duration, s.mode, s.userId,
     );
   },
+  update(id: string, data: { title: string; artist: string }) {
+    db.prepare(`UPDATE songs SET title = ?, artist = ? WHERE id = ?`).run(data.title, data.artist, id);
+  },
   requeue(id: string, mode: SeparationMode) {
-    db.prepare(`UPDATE songs SET status = 'queued', mode = ?, error = NULL WHERE id = ?`).run(mode, id);
+    // Volta para o fim da fila.
+    db.prepare(`UPDATE songs SET status = 'queued', mode = ?, error = NULL, claimed_at = NULL, created_at = ${NOW} WHERE id = ?`).run(mode, id);
   },
   remove(id: string) {
     db.prepare(`DELETE FROM songs WHERE id = ?`).run(id);
@@ -73,7 +101,7 @@ export const songs = {
   claim(): { id: string; title: string; artist: string; mode: SeparationMode } | undefined {
     return db
       .prepare(
-        `UPDATE songs SET status = 'processing', claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), error = NULL
+        `UPDATE songs SET status = 'processing', claimed_at = ${NOW}, error = NULL
          WHERE id = (
            SELECT id FROM songs
            WHERE status = 'queued'
@@ -84,6 +112,10 @@ export const songs = {
       )
       .get() as { id: string; title: string; artist: string; mode: SeparationMode } | undefined;
   },
+  /** Mantém vivo o job que o worker está processando. */
+  touchClaim(id: string) {
+    db.prepare(`UPDATE songs SET claimed_at = ${NOW} WHERE id = ? AND status = 'processing'`).run(id);
+  },
   complete(id: string, stems: StemName[], duration: number | null) {
     db.prepare(
       `UPDATE songs SET status = 'done', stems = ?, duration = COALESCE(?, duration), claimed_at = NULL WHERE id = ?`,
@@ -91,5 +123,59 @@ export const songs = {
   },
   fail(id: string, error: string) {
     db.prepare(`UPDATE songs SET status = 'error', error = ?, claimed_at = NULL WHERE id = ?`).run(error.slice(0, 2000), id);
+  },
+};
+
+// ---------------- Usuários ----------------
+
+interface UserRow extends User {
+  password_hash: string;
+}
+
+export const users = {
+  count(): number {
+    return (db.prepare(`SELECT COUNT(*) AS n FROM users`).get() as { n: number }).n;
+  },
+  list(): User[] {
+    return db.prepare(`SELECT id, username, role, created_at FROM users ORDER BY created_at`).all() as unknown as User[];
+  },
+  get(id: string): User | undefined {
+    return db.prepare(`SELECT id, username, role, created_at FROM users WHERE id = ?`).get(id) as unknown as User | undefined;
+  },
+  findForLogin(username: string): UserRow | undefined {
+    return db.prepare(`SELECT * FROM users WHERE username = ?`).get(username) as unknown as UserRow | undefined;
+  },
+  create(u: { id: string; username: string; passwordHash: string; role: Role }) {
+    db.prepare(`INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, ?, ?)`).run(u.id, u.username, u.passwordHash, u.role);
+  },
+  setPassword(id: string, passwordHash: string) {
+    db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(passwordHash, id);
+  },
+  remove(id: string) {
+    db.prepare(`DELETE FROM users WHERE id = ?`).run(id);
+  },
+};
+
+// ---------------- Worker do PC ----------------
+
+/** Sem heartbeat por esse tempo, o PC é considerado desligado. */
+export const WORKER_OFFLINE_AFTER_SECONDS = 30;
+
+export const workerState = {
+  heartbeat(gpu: string | null, currentSongId: string | null) {
+    db.prepare(`UPDATE worker_state SET last_seen = ${NOW}, gpu = COALESCE(?, gpu), current_song_id = ? WHERE id = 1`).run(
+      gpu, currentSongId,
+    );
+    if (currentSongId) songs.touchClaim(currentSongId);
+  },
+  get(): { online: boolean; last_seen: string | null; gpu: string | null; current_song_id: string | null } {
+    const r = db
+      .prepare(
+        `SELECT last_seen, gpu, current_song_id,
+                last_seen IS NOT NULL AND last_seen > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${WORKER_OFFLINE_AFTER_SECONDS} seconds') AS online
+         FROM worker_state WHERE id = 1`,
+      )
+      .get() as { last_seen: string | null; gpu: string | null; current_song_id: string | null; online: number };
+    return { ...r, online: r.online === 1, current_song_id: r.online === 1 ? r.current_song_id : null };
   },
 };

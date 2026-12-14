@@ -14,6 +14,14 @@ class ServerApi:
         self.session = requests.Session()
         self.session.headers["Authorization"] = f"Bearer {cfg.worker_token}"
 
+    def heartbeat(self, gpu: str | None, current_song_id: str | None) -> None:
+        r = self.session.post(
+            f"{self.base}/api/worker/heartbeat",
+            json={"gpu": gpu, "current_song_id": current_song_id},
+            timeout=10,
+        )
+        r.raise_for_status()
+
     def claim(self) -> dict[str, Any] | None:
         r = self.session.post(f"{self.base}/api/worker/claim", timeout=30)
         if r.status_code == 204:

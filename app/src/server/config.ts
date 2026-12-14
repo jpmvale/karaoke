@@ -12,9 +12,13 @@ function required(name: string): string {
 export const config = {
   port: Number(process.env.PORT ?? 8787),
   dataDir: path.resolve(process.env.DATA_DIR ?? "./data"),
-  appPassword: required("APP_PASSWORD"),
   sessionSecret: required("SESSION_SECRET"),
   workerToken: required("WORKER_TOKEN"),
-  /** Em produção (atrás de HTTPS na VPS) o cookie vira Secure. */
+  /** Criam a conta de admin na primeira vez que o servidor sobe (banco sem usuários). */
+  adminUsername: process.env.ADMIN_USERNAME?.trim() || "admin",
+  adminPassword: process.env.ADMIN_PASSWORD?.trim() || process.env.APP_PASSWORD?.trim() || "",
+  /** Em produção (atrás de HTTPS) o cookie vira Secure. */
   secureCookies: process.env.NODE_ENV === "production",
+  /** Limites de upload. */
+  maxUploadMb: Number(process.env.MAX_UPLOAD_MB ?? 50),
 };

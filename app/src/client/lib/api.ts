@@ -1,4 +1,4 @@
-import type { SeparationMode, Song } from "../../shared/types.ts";
+import type { Role, SeparationMode, Song, User, WorkerStatus } from "../../shared/types.ts";
 
 async function json<T>(res: Response): Promise<T> {
   if (res.status === 401 && !res.url.endsWith("/api/login")) dispatchEvent(new Event("karaoke:unauthorized"));
@@ -15,33 +15,58 @@ export interface LyricsResult {
   source: { id: number; track: string; artist: string } | null;
 }
 
-const post = (url: string, body?: unknown) =>
+const send = (method: string, url: string, body?: unknown) =>
   fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
+    method,
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
 export const api = {
-  me: () => fetch("/api/me").then((r) => json<{ loggedIn: boolean }>(r)),
-  login: (password: string) => post("/api/login", { password }).then((r) => json<{ ok: true }>(r)),
-  logout: () => post("/api/logout").then((r) => json<{ ok: true }>(r)),
+  me: () => fetch("/api/me").then((r) => json<{ user: User | null }>(r)),
+  login: (username: string, password: string) => send("POST", "/api/login", { username, password }).then((r) => json<{ user: User }>(r)),
+  logout: () => send("POST", "/api/logout").then((r) => json<{ ok: true }>(r)),
+  changePassword: (current: string, next: string) => send("POST", "/api/me/password", { current, next }).then((r) => json<{ ok: true }>(r)),
+  status: () => fetch("/api/status").then((r) => json<{ worker: WorkerStatus }>(r)),
+
   listSongs: () => fetch("/api/songs").then((r) => json<Song[]>(r)),
   getSong: (id: string) => fetch(`/api/songs/${id}`).then((r) => json<Song>(r)),
   lyrics: (id: string) => fetch(`/api/songs/${id}/lyrics`).then((r) => json<LyricsResult>(r)),
-  upload: (data: { file: File; title: string; artist: string; mode: SeparationMode; duration: number | null }) => {
+  updateSong: (id: string, data: { title: string; artist: string }) => send("PATCH", `/api/songs/${id}`, data).then((r) => json<Song>(r)),
+  reprocess: (id: string, mode: SeparationMode) => send("POST", `/api/songs/${id}/reprocess`, { mode }).then((r) => json<Song>(r)),
+  remove: (id: string) => send("DELETE", `/api/songs/${id}`).then((r) => json<{ ok: true }>(r)),
+  stemUrl: (id: string, stem: string) => `/api/songs/${id}/stems/${stem}`,
+
+  /** Upload com progresso (fetch ainda não reporta progresso de envio). */
+  upload(
+    data: { file: File; title: string; artist: string; mode: SeparationMode; duration: number | null },
+    onProgress?: (fraction: number) => void,
+  ): Promise<Song> {
     const form = new FormData();
     form.set("file", data.file);
     form.set("title", data.title);
     form.set("artist", data.artist);
     form.set("mode", data.mode);
     if (data.duration) form.set("duration", String(data.duration));
-    return fetch("/api/songs", { method: "POST", body: form }).then((r) => json<{ id: string }>(r));
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/songs");
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+      xhr.onload = () => {
+        const body = JSON.parse(xhr.responseText || "{}") as Song & { error?: string };
+        if (xhr.status === 401) dispatchEvent(new Event("karaoke:unauthorized"));
+        if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+        else reject(new Error(body.error ?? `erro ${xhr.status}`));
+      };
+      xhr.onerror = () => reject(new Error("falha de rede no envio"));
+      xhr.send(form);
+    });
   },
-  reprocess: (id: string, mode: SeparationMode) =>
-    post(`/api/songs/${id}/reprocess`, { mode }).then((r) => json<{ ok: true }>(r)),
-  remove: (id: string) => fetch(`/api/songs/${id}`, { method: "DELETE" }).then((r) => json<{ ok: true }>(r)),
-  stemUrl: (id: string, stem: string) => `/api/songs/${id}/stems/${stem}`,
+
+  listUsers: () => fetch("/api/users").then((r) => json<User[]>(r)),
+  createUser: (username: string, password: string, role: Role) => send("POST", "/api/users", { username, password, role }).then((r) => json<User>(r)),
+  resetPassword: (id: string, password: string) => send("POST", `/api/users/${id}/password`, { password }).then((r) => json<{ ok: true }>(r)),
+  deleteUser: (id: string) => send("DELETE", `/api/users/${id}`).then((r) => json<{ ok: true }>(r)),
 };
 
 /** Lê a duração do MP3 no navegador (ajuda o LRCLIB a achar a versão certa da letra). */
@@ -60,4 +85,12 @@ export function readDuration(file: File): Promise<number | null> {
     };
     audio.src = url;
   });
+}
+
+/** Senha aleatória legível para novas contas. */
+export function randomPassword(): string {
+  const words = ["sol", "lua", "mar", "rio", "voz", "som", "tom", "dó", "ré", "mi", "fá", "lá", "si", "eco", "rap", "pop", "rock", "samba", "funk", "bossa", "jazz", "blues", "palco", "coro", "baile", "festa", "disco", "banda"];
+  const pick = () => words[crypto.getRandomValues(new Uint32Array(1))[0] % words.length];
+  const n = crypto.getRandomValues(new Uint32Array(1))[0] % 90 + 10;
+  return `${pick()}-${pick()}-${pick()}-${n}`.normalize("NFD").replace(/[̀-ͯ]/g, "");
 }

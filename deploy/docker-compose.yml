@@ -1,0 +1,34 @@
+# Deploy na VPS: site + API (app) atrás do Caddy, que cuida do HTTPS automático.
+# Uso: copie deploy/.env.example para deploy/.env, preencha e rode `docker compose up -d --build`.
+services:
+  app:
+    build: ../app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /data
+      PORT: "8787"
+    volumes:
+      - karaoke-data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - app
+
+volumes:
+  karaoke-data:
+  caddy-data:
+  caddy-config:

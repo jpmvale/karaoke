@@ -1,50 +1,47 @@
 import { useEffect, useState } from "react";
-import { Library } from "./components/Library";
-import { Login } from "./components/Login";
-import { Player } from "./components/Player";
-import { api } from "./lib/api";
-
-function useHashRoute() {
-  const [hash, setHash] = useState(location.hash);
-  useEffect(() => {
-    const on = () => setHash(location.hash);
-    addEventListener("hashchange", on);
-    return () => removeEventListener("hashchange", on);
-  }, []);
-  return hash;
-}
+import type { User } from "../shared/types.ts";
+import { Account } from "./components/Account.tsx";
+import { Header } from "./components/Header.tsx";
+import { Library } from "./components/Library.tsx";
+import { Login } from "./components/Login.tsx";
+import { Player } from "./components/Player.tsx";
+import { ToastProvider } from "./components/Toast.tsx";
+import { Users } from "./components/Users.tsx";
+import { useRoute } from "./hooks/useRoute.ts";
+import { useWorkerStatus } from "./hooks/useWorkerStatus.ts";
+import { api } from "./lib/api.ts";
 
 export function App() {
-  const hash = useHashRoute();
-  const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
-  const songId = hash.match(/^#\/musica\/([\w-]+)/)?.[1];
+  const [user, setUser] = useState<User | null | undefined>(undefined);
 
   useEffect(() => {
-    api.me().then((r) => setLoggedIn(r.loggedIn), () => setLoggedIn(false));
-    const onUnauthorized = () => setLoggedIn(false);
+    api.me().then((r) => setUser(r.user), () => setUser(null));
+    const onUnauthorized = () => setUser(null);
     addEventListener("karaoke:unauthorized", onUnauthorized);
     return () => removeEventListener("karaoke:unauthorized", onUnauthorized);
   }, []);
 
-  if (loggedIn === null) return null;
+  if (user === undefined) return <div className="splash" />;
+
+  return <ToastProvider>{user ? <Shell user={user} onLogout={() => setUser(null)} /> : <Login onLogin={setUser} />}</ToastProvider>;
+}
+
+function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
+  const route = useRoute();
+  const worker = useWorkerStatus();
+
+  if (route.name === "player") return <Player key={route.id} songId={route.id} />;
 
   return (
-    <div className="app">
-      <header>
-        <a href="#/" className="logo">🎤 Karaokê</a>
-        {loggedIn && (
-          <button className="link" onClick={() => api.logout().then(() => setLoggedIn(false))}>
-            Sair
-          </button>
-        )}
-      </header>
-      <main>
-        {!loggedIn ? (
-          <Login onLogin={() => setLoggedIn(true)} />
-        ) : songId ? (
-          <Player key={songId} songId={songId} />
+    <div className="shell">
+      <Header user={user} worker={worker} route={route} onLogout={onLogout} />
+      <main className="page">
+        {route.name === "users" && user.role === "admin" ? (
+          <Users me={user} />
+        ) : route.name === "account" ? (
+          <Account user={user} />
         ) : (
-          <Library />
+          <Library user={user} worker={worker} />
         )}
       </main>
     </div>

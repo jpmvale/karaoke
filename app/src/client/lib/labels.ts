@@ -1,11 +1,4 @@
-import type { SongStatus, StemName } from "../../shared/types.ts";
-
-export const STATUS_LABEL: Record<SongStatus, string> = {
-  queued: "Na fila (aguardando o PC)",
-  processing: "Separando no PC…",
-  done: "Pronta",
-  error: "Erro",
-};
+import type { Song, StemName, WorkerStatus } from "../../shared/types.ts";
 
 export const STEM_LABEL: Record<StemName, string> = {
   vocals: "Voz",
@@ -16,3 +9,71 @@ export const STEM_LABEL: Record<StemName, string> = {
   piano: "Piano",
   other: "Outros",
 };
+
+export const STEM_ICON: Record<StemName, string> = {
+  vocals: "🎤",
+  instrumental: "🎼",
+  drums: "🥁",
+  bass: "🎸",
+  guitar: "🎸",
+  piano: "🎹",
+  other: "🎶",
+};
+
+export const STEM_COLOR: Record<StemName, string> = {
+  vocals: "#ff4f8b",
+  instrumental: "#8b7bff",
+  drums: "#ffb347",
+  bass: "#4fd1c5",
+  guitar: "#ff7a59",
+  piano: "#7cc6ff",
+  other: "#b8e986",
+};
+
+export type DisplayStatus = { label: string; tone: "ok" | "wait" | "busy" | "off" | "error"; detail?: string };
+
+/** Status que a pessoa vê, levando em conta se o PC está ligado. */
+export function displayStatus(song: Song, worker: WorkerStatus | null): DisplayStatus {
+  const online = worker?.online ?? false;
+  switch (song.status) {
+    case "done":
+      return { label: "Pronta", tone: "ok" };
+    case "error":
+      return { label: "Erro", tone: "error", detail: song.error ?? undefined };
+    case "processing":
+      return online
+        ? { label: "Separando na GPU…", tone: "busy" }
+        : { label: "PC desligado", tone: "off", detail: "Estava sendo separada; recomeça quando o PC ligar." };
+    case "queued":
+      return online
+        ? { label: song.queue_position === 1 ? "Próxima da fila" : `Na fila · ${song.queue_position}º`, tone: "wait" }
+        : {
+            label: "PC desligado",
+            tone: "off",
+            detail: `Pedido guardado (${song.queue_position}º na fila). A separação começa quando o PC ligar.`,
+          };
+  }
+}
+
+export function fmtTime(t: number | null | undefined): string {
+  if (t == null || !Number.isFinite(t)) return "–:––";
+  const m = Math.floor(t / 60);
+  const s = Math.floor(t % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+export function timeAgo(iso: string | null): string {
+  if (!iso) return "nunca";
+  const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
+  if (s < 60) return "agora";
+  if (s < 3600) return `há ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `há ${Math.floor(s / 3600)} h`;
+  return `há ${Math.floor(s / 86400)} dias`;
+}
+
+/** Cor estável a partir do texto, para as capas geradas. */
+export function hue(text: string): number {
+  let h = 0;
+  for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) % 360;
+  return h;
+}

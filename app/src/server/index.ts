@@ -1,44 +1,95 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { serve } from "@hono/node-server";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { checkPassword, endSession, isLoggedIn, requireSession, requireWorkerToken, startSession } from "./auth.ts";
+import {
+  type AuthEnv,
+  clearLoginFailures,
+  currentUser,
+  endSession,
+  ensureAdmin,
+  hashPassword,
+  loginBlocked,
+  registerLoginFailure,
+  requireAdmin,
+  requireUser,
+  requireWorkerToken,
+  startSession,
+  verifyPassword,
+} from "./auth.ts";
 import { config } from "./config.ts";
-import { songs } from "./db.ts";
+import { songs, users, workerState } from "./db.ts";
 import { findLyrics } from "./lyrics.ts";
 import { originalPath, removeSongFiles, saveStream, serveAudio, stemPath } from "./storage.ts";
-import { STEM_NAMES, type Job, type SeparationMode, type StemName } from "../shared/types.ts";
+import { STEM_NAMES, type Job, type Role, type SeparationMode, type StemName, type User } from "../shared/types.ts";
 
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-const MAX_STEM_BYTES = 100 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = config.maxUploadMb * 1024 * 1024;
+const MAX_STEM_BYTES = 200 * 1024 * 1024;
+const USERNAME_RE = /^[\p{L}\p{N}._-]{2,32}$/u;
+
+await ensureAdmin();
 
 const app = new Hono();
 
+function clientIp(c: Context): string {
+  // Atrás do proxy reverso (Caddy) o IP real vem no X-Forwarded-For.
+  const fwd = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  if (fwd) return fwd;
+  try {
+    return getConnInfo(c).remote.address ?? "?";
+  } catch {
+    return "?";
+  }
+}
+
 // ---------- Sessão ----------
 app.post("/api/login", async (c) => {
-  const { password } = await c.req.json<{ password?: string }>().catch(() => ({ password: "" }));
-  if (!password || !checkPassword(password)) {
-    await new Promise((r) => setTimeout(r, 500)); // atrasa tentativas de força bruta
-    return c.json({ error: "senha incorreta" }, 401);
+  const ip = clientIp(c);
+  if (loginBlocked(ip)) return c.json({ error: "muitas tentativas; espere alguns minutos" }, 429);
+
+  const { username = "", password = "" } = await c.req
+    .json<{ username?: string; password?: string }>()
+    .catch(() => ({ username: "", password: "" }));
+  const user = users.findForLogin(username.trim());
+  const ok = !!user && (await verifyPassword(password, user.password_hash));
+  if (!ok) {
+    registerLoginFailure(ip);
+    await new Promise((r) => setTimeout(r, 400));
+    return c.json({ error: "usuário ou senha incorretos" }, 401);
   }
-  await startSession(c);
-  return c.json({ ok: true });
+  clearLoginFailures(ip);
+  await startSession(c, user.id);
+  const { password_hash: _, ...publicUser } = user;
+  return c.json({ user: publicUser });
 });
+
 app.post("/api/logout", (c) => {
   endSession(c);
   return c.json({ ok: true });
 });
-app.get("/api/me", async (c) => c.json({ loggedIn: await isLoggedIn(c) }));
+
+app.get("/api/me", async (c) => c.json({ user: (await currentUser(c)) ?? null }));
 
 // ---------- Worker do PC (token próprio) ----------
 const worker = new Hono();
 worker.use(requireWorkerToken);
 
+/** Sinal de vida: o PC manda a cada poucos segundos, inclusive durante uma separação. */
+worker.post("/heartbeat", async (c) => {
+  const { gpu = null, current_song_id = null } = await c.req
+    .json<{ gpu?: string | null; current_song_id?: string | null }>()
+    .catch(() => ({}) as { gpu?: string | null; current_song_id?: string | null });
+  workerState.heartbeat(gpu, current_song_id);
+  return c.json({ ok: true });
+});
+
 /** Pega o próximo job. 204 = fila vazia. */
 worker.post("/claim", (c) => {
   const row = songs.claim();
+  workerState.heartbeat(null, row?.id ?? null);
   if (!row) return c.body(null, 204);
   const job: Job = { ...row, original_url: `/api/worker/jobs/${row.id}/original` };
   return c.json(job);
@@ -57,67 +108,96 @@ worker.put("/jobs/:id/stems/:stem", bodyLimit({ maxSize: MAX_STEM_BYTES }), asyn
 
 worker.post("/jobs/:id/complete", async (c) => {
   const { stems, duration } = await c.req.json<{ stems: StemName[]; duration?: number }>();
-  const valid = stems.filter((s) => STEM_NAMES.includes(s));
-  songs.complete(c.req.param("id"), valid, duration ?? null);
+  songs.complete(c.req.param("id"), stems.filter((s) => STEM_NAMES.includes(s)), duration ?? null);
+  workerState.heartbeat(null, null);
   return c.json({ ok: true });
 });
 
 worker.post("/jobs/:id/fail", async (c) => {
   const { error } = await c.req.json<{ error: string }>();
   songs.fail(c.req.param("id"), String(error));
+  workerState.heartbeat(null, null);
   return c.json({ ok: true });
 });
 
 app.route("/api/worker", worker);
 
 // ---------- Site (exige login) ----------
-const site = new Hono();
-site.use(requireSession);
+const site = new Hono<AuthEnv>();
+site.use(requireUser);
 
-site.get("/", (c) => c.json(songs.list()));
+const canManage = (user: User, songId: string) => user.role === "admin" || songs.ownerId(songId) === user.id;
 
-site.post("/", bodyLimit({ maxSize: MAX_UPLOAD_BYTES + 1024 * 1024 }), async (c) => {
+site.get("/status", (c) => c.json({ worker: workerState.get() }));
+
+site.post("/me/password", async (c) => {
+  const { current = "", next = "" } = await c.req.json<{ current?: string; next?: string }>();
+  const me = users.findForLogin(c.get("user").username);
+  if (!me || !(await verifyPassword(current, me.password_hash))) return c.json({ error: "senha atual incorreta" }, 400);
+  if (next.length < 8) return c.json({ error: "a nova senha precisa de pelo menos 8 caracteres" }, 400);
+  users.setPassword(me.id, await hashPassword(next));
+  return c.json({ ok: true });
+});
+
+site.get("/songs", (c) => c.json(songs.list()));
+
+site.post("/songs", bodyLimit({ maxSize: MAX_UPLOAD_BYTES + 1024 * 1024 }), async (c) => {
   const form = await c.req.formData();
   const file = form.get("file");
-  const title = String(form.get("title") ?? "").trim();
-  const artist = String(form.get("artist") ?? "").trim();
+  const title = String(form.get("title") ?? "").trim().slice(0, 200);
+  const artist = String(form.get("artist") ?? "").trim().slice(0, 200);
   const mode: SeparationMode = form.get("mode") === "full" ? "full" : "karaoke";
   const durationRaw = Number(form.get("duration"));
   const duration = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : null;
 
   if (!(file instanceof File)) return c.json({ error: "envie um arquivo MP3" }, 400);
-  if (file.size > MAX_UPLOAD_BYTES) return c.json({ error: "arquivo maior que 50 MB" }, 413);
+  if (file.size > MAX_UPLOAD_BYTES) return c.json({ error: `arquivo maior que ${config.maxUploadMb} MB` }, 413);
   if (!title) return c.json({ error: "informe o título" }, 400);
 
   const id = randomUUID();
   await saveStream(originalPath(id), file.stream());
-  songs.create({ id, title, artist, duration, mode });
-  return c.json({ id }, 201);
+  songs.create({ id, title, artist, duration, mode, userId: c.get("user").id });
+  return c.json(songs.get(id), 201);
 });
 
-site.get("/:id", (c) => {
+site.get("/songs/:id", (c) => {
   const song = songs.get(c.req.param("id"));
   return song ? c.json(song) : c.json({ error: "música não encontrada" }, 404);
 });
 
-/** Reprocessa (ex.: pedir o demux completo de uma música que só tinha o modo sem voz). */
-site.post("/:id/reprocess", async (c) => {
-  const { mode } = await c.req.json<{ mode: SeparationMode }>();
-  songs.requeue(c.req.param("id"), mode === "full" ? "full" : "karaoke");
-  return c.json({ ok: true });
+site.patch("/songs/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!songs.get(id)) return c.json({ error: "música não encontrada" }, 404);
+  if (!canManage(c.get("user"), id)) return c.json({ error: "só quem pediu ou o admin pode editar" }, 403);
+  const { title = "", artist = "" } = await c.req.json<{ title?: string; artist?: string }>();
+  if (!title.trim()) return c.json({ error: "informe o título" }, 400);
+  songs.update(id, { title: title.trim().slice(0, 200), artist: artist.trim().slice(0, 200) });
+  return c.json(songs.get(id));
 });
 
-site.delete("/:id", async (c) => {
+/** Reprocessa: pedir o demux completo de uma música que só tinha o modo sem voz, ou tentar de novo após erro. */
+site.post("/songs/:id/reprocess", async (c) => {
   const id = c.req.param("id");
+  const song = songs.get(id);
+  if (!song) return c.json({ error: "música não encontrada" }, 404);
+  if (song.status === "queued" || song.status === "processing") return c.json({ error: "a música já está na fila" }, 409);
+  const { mode } = await c.req.json<{ mode: SeparationMode }>();
+  songs.requeue(id, mode === "full" ? "full" : "karaoke");
+  return c.json(songs.get(id));
+});
+
+site.delete("/songs/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!songs.get(id)) return c.json({ error: "música não encontrada" }, 404);
+  if (!canManage(c.get("user"), id)) return c.json({ error: "só quem pediu ou o admin pode apagar" }, 403);
   songs.remove(id);
   await removeSongFiles(id);
   return c.json({ ok: true });
 });
 
-site.get("/:id/original", (c) => serveAudio(c, originalPath(c.req.param("id"))));
-site.get("/:id/stems/:stem", (c) => serveAudio(c, stemPath(c.req.param("id"), c.req.param("stem"))));
+site.get("/songs/:id/stems/:stem", (c) => serveAudio(c, stemPath(c.req.param("id"), c.req.param("stem"))));
 
-site.get("/:id/lyrics", async (c) => {
+site.get("/songs/:id/lyrics", async (c) => {
   const song = songs.get(c.req.param("id"));
   if (!song) return c.json({ error: "música não encontrada" }, 404);
   try {
@@ -127,7 +207,40 @@ site.get("/:id/lyrics", async (c) => {
   }
 });
 
-app.route("/api/songs", site);
+// ---------- Usuários (admin) ----------
+const admin = new Hono<AuthEnv>();
+admin.use(requireAdmin);
+
+admin.get("/", (c) => c.json(users.list()));
+
+admin.post("/", async (c) => {
+  const { username = "", password = "", role = "user" } = await c.req.json<{ username?: string; password?: string; role?: Role }>();
+  const name = username.trim();
+  if (!USERNAME_RE.test(name)) return c.json({ error: "usuário deve ter de 2 a 32 letras, números, ponto, hífen ou _" }, 400);
+  if (password.length < 8) return c.json({ error: "a senha precisa de pelo menos 8 caracteres" }, 400);
+  if (users.findForLogin(name)) return c.json({ error: "esse usuário já existe" }, 409);
+  const id = randomUUID();
+  users.create({ id, username: name, passwordHash: await hashPassword(password), role: role === "admin" ? "admin" : "user" });
+  return c.json(users.get(id), 201);
+});
+
+admin.post("/:id/password", async (c) => {
+  const { password = "" } = await c.req.json<{ password?: string }>();
+  if (password.length < 8) return c.json({ error: "a senha precisa de pelo menos 8 caracteres" }, 400);
+  if (!users.get(c.req.param("id"))) return c.json({ error: "usuário não encontrado" }, 404);
+  users.setPassword(c.req.param("id"), await hashPassword(password));
+  return c.json({ ok: true });
+});
+
+admin.delete("/:id", (c) => {
+  const id = c.req.param("id");
+  if (id === c.get("user").id) return c.json({ error: "você não pode apagar a própria conta" }, 400);
+  users.remove(id);
+  return c.json({ ok: true });
+});
+
+site.route("/users", admin);
+app.route("/api", site);
 
 app.all("/api/*", (c) => c.json({ error: "rota não encontrada" }, 404));
 
@@ -139,6 +252,7 @@ app.onError((err, c) => {
 // ---------- Interface (build de produção) ----------
 // Em dev a interface é servida pelo Vite (npm run dev); aqui só servimos o build.
 if (existsSync("dist/index.html")) {
+  app.use("/assets/*", serveStatic({ root: "./dist", onFound: (_p, c) => c.header("cache-control", "public, max-age=31536000, immutable") }));
   app.use("/*", serveStatic({ root: "./dist" }));
   app.get("*", serveStatic({ path: "./dist/index.html" }));
 }

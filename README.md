@@ -1,20 +1,20 @@
 # Karaokê
 
-Karaokê pessoal no navegador: você envia um MP3, o seu PC separa a voz (e, se quiser, todos os
+Karaokê no navegador: quem tem conta envia um MP3, o seu PC separa a voz (e, se quiser, todos os
 instrumentos) usando a GPU, e o site toca a música sem voz com a letra sincronizada.
 
 ## Como funciona
 
 ```
 ┌──────────── navegador ────────────┐        ┌──────── app/ (Node) ─────────┐        ┌──── worker/ (Python, PC com GPU) ────┐
-│ upload do MP3                     │ ─────▶ │ API + login por senha        │ ◀───── │ pede o próximo job da fila           │
+│ upload do MP3                     │ ─────▶ │ API + contas de usuário      │ ◀───── │ pede o próximo job da fila           │
 │ player: volume/mute por stem      │ ◀───── │ SQLite (fila e músicas)      │        │ baixa o MP3, separa na RTX           │
 │ letra sincronizada (LRCLIB)       │        │ arquivos em data/            │ ◀───── │ envia os stems em MP3                │
 └───────────────────────────────────┘        └──────────────────────────────┘        └──────────────────────────────────────┘
 ```
 
-- **app/**: servidor Node (Hono + SQLite nativo do Node) e interface React (Vite). Roda local agora e
-  depois vai para a VPS sem mudanças: só troca o endereço no `.env` do worker.
+- **app/**: servidor Node (Hono + SQLite nativo do Node) e interface React (Vite). Roda local ou na VPS
+  (Docker + Caddy, em `deploy/`); o worker só precisa saber o endereço.
 - **worker/**: processo Python que roda no PC com a placa de vídeo. Ele só faz requisições de saída
   para o servidor (polling), então não precisa abrir porta nenhuma no PC.
 
@@ -30,6 +30,19 @@ Usa a biblioteca [audio-separator](https://pypi.org/project/audio-separator/):
 Os modelos RoFormer são hoje o estado da arte para separar voz, bem acima do Demucs. O Demucs 6 stems
 continua sendo a opção pronta mais prática para dividir os instrumentos. Os modelos são configuráveis no
 `worker/.env`.
+
+## Contas
+
+Só quem tem conta entra. Na primeira vez que o servidor sobe, ele cria o admin com `ADMIN_USERNAME` e
+`ADMIN_PASSWORD` do `.env`. Depois disso, o admin cria as contas das outras pessoas em **Usuários**
+(o site gera a senha e um texto pronto para enviar). Qualquer pessoa pode pedir músicas e cantar;
+só quem pediu ou o admin pode editar ou apagar uma música.
+
+## Status do PC
+
+O worker manda um sinal de vida a cada 10s. Sem sinal por 30s, o site mostra **PC desligado**: os
+pedidos continuam sendo aceitos e ficam na fila até o PC ligar. Se o PC desligar no meio de uma
+separação, a música volta para a fila sozinha depois de 2 minutos.
 
 ## Rodando localmente (Windows)
 
@@ -51,14 +64,14 @@ npm install
 copy .env.example .env
 ```
 
-Edite `app/.env`: defina `APP_PASSWORD` (senha do site), `SESSION_SECRET` e `WORKER_TOKEN`
-(dois textos longos e aleatórios; gere com `node -e "console.log(crypto.randomUUID()+crypto.randomUUID())"`).
+Edite `app/.env`: defina `ADMIN_PASSWORD`, `SESSION_SECRET` e `WORKER_TOKEN` (textos longos e aleatórios;
+gere com `node -e "console.log(crypto.randomUUID()+crypto.randomUUID())"`).
 
 ```powershell
 npm run dev
 ```
 
-Abra http://localhost:5173 e entre com a senha.
+Abra http://localhost:5173 e entre com o admin.
 
 ### 3. Worker de separação (GPU)
 
@@ -77,24 +90,41 @@ pip install -e .
 copy .env.example .env
 ```
 
-Edite `worker/.env` e coloque o mesmo `WORKER_TOKEN` do `app/.env`. Confira se a GPU foi detectada:
+Edite `worker/.env`: `WORKER_TOKEN` igual ao do servidor e `SERVER_URL` apontando para ele
+(`http://localhost:8787` local, ou `https://seu-dominio` em produção).
 
 ```powershell
 audio-separator --env_info    # deve mostrar CUDA disponível
 karaoke-worker
 ```
 
-Na primeira música, o worker baixa os modelos para `worker/models` (alguns centenas de MB).
+Na primeira música, o worker baixa os modelos para `worker/models`.
+
+**Iniciar com o Windows:** rode uma vez `powershell -ExecutionPolicy Bypass -File install-autostart.ps1`
+dentro de `worker/`. Isso cria a tarefa agendada `KaraokeWorker`, que sobe o worker em segundo plano no
+login e o reinicia se cair. Log em `worker/logs/worker.log`.
+
+## Publicando na VPS
+
+Precisa de Docker na VPS e de um domínio apontando para ela (registro A).
+
+```bash
+git clone https://github.com/jpmvale/karaoke && cd karaoke/deploy
+cp .env.example .env   # preencha DOMAIN, ADMIN_PASSWORD, SESSION_SECRET, WORKER_TOKEN
+docker compose up -d --build
+```
+
+O Caddy emite o certificado HTTPS sozinho. Os dados (banco e áudios) ficam no volume `karaoke-data`.
+Para atualizar: `git pull && docker compose up -d --build`.
+
+Depois, no PC, troque `SERVER_URL` no `worker/.env` para `https://seu-dominio` e reinicie o worker.
+O PC só faz conexões de saída, então não precisa abrir porta nenhuma no roteador.
 
 ## Usando
 
-1. Envie um MP3. Se o nome do arquivo for `Artista - Título.mp3`, os campos são preenchidos sozinhos.
-2. A música entra na fila; o worker pega, separa e devolve. A lista atualiza sozinha.
-3. Clique em **Cantar**. A voz começa mutada; cada stem tem mute e volume próprios.
-   **Espaço** pausa/continua. Se a letra estiver adiantada ou atrasada, ajuste em "Atraso da letra".
-4. Uma música processada só sem voz pode ganhar o **Demux completo** depois, com um clique.
-
-## Próximos passos
-
-- Deploy na VPS (HTTPS com Caddy/Nginx, `NODE_ENV=production`, `npm run build && npm start`).
-- Upload por link do YouTube.
+1. **Pedir música**: clique no botão ou arraste um MP3 para a página. `Artista - Título.mp3` preenche os campos sozinho.
+2. A música entra na fila; o PC separa e devolve. A lista atualiza sozinha.
+3. Clique na capa para cantar. A voz começa mutada (**Voz guia** liga/desliga). O **Mixer** tem volume
+   e mute por faixa e o ajuste de sincronia da letra (salvo por música).
+   Atalhos: **Espaço** tocar/pausar, **←/→** 5s, **V** voz, **M** mixer, **F** tela cheia, **Esc** voltar.
+4. Uma música separada só sem voz pode ganhar **Separar todos os instrumentos** depois, pelo menu ⋯ da capa.

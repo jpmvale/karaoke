@@ -2,6 +2,7 @@
 
 import logging
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -13,6 +14,43 @@ from .config import load_config
 from .separate import StemSeparator, audio_duration
 
 log = logging.getLogger("karaoke_worker")
+
+
+HEARTBEAT_SECONDS = 10
+
+
+def gpu_name() -> str | None:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return torch.cuda.get_device_name(0)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+class Heartbeat(threading.Thread):
+    """Avisa o servidor a cada poucos segundos que o PC está ligado (inclusive no meio de uma separação)."""
+
+    def __init__(self, api: ServerApi, gpu: str | None) -> None:
+        super().__init__(daemon=True)
+        self.api = api
+        self.gpu = gpu
+        self.current_song_id: str | None = None
+        self._wake = threading.Event()
+
+    def poke(self) -> None:
+        self._wake.set()
+
+    def run(self) -> None:
+        while True:
+            try:
+                self.api.heartbeat(self.gpu, self.current_song_id)
+            except requests.RequestException as e:
+                log.debug("heartbeat falhou: %s", e)
+            self._wake.wait(HEARTBEAT_SECONDS)
+            self._wake.clear()
 
 
 def process(api: ServerApi, separator: StemSeparator, job: dict) -> None:
@@ -35,7 +73,12 @@ def main() -> None:
     cfg = load_config()
     api = ServerApi(cfg)
     separator = StemSeparator(cfg)
-    log.info("Worker conectado a %s. Aguardando músicas… (Ctrl+C para sair)", cfg.server_url)
+    gpu = gpu_name()
+    if gpu is None:
+        log.warning("CUDA não disponível: a separação vai rodar na CPU e ficar bem lenta.")
+    heartbeat = Heartbeat(api, gpu)
+    heartbeat.start()
+    log.info("Worker conectado a %s (%s). Aguardando músicas… (Ctrl+C para sair)", cfg.server_url, gpu or "CPU")
 
     while True:
         try:
@@ -49,6 +92,7 @@ def main() -> None:
             time.sleep(cfg.poll_seconds)
             continue
 
+        heartbeat.current_song_id = job["id"]
         try:
             process(api, separator, job)
         except KeyboardInterrupt:
@@ -59,7 +103,10 @@ def main() -> None:
             try:
                 api.fail(job["id"], f"{e.__class__.__name__}: {e}")
             except requests.RequestException:
-                log.warning("Não consegui avisar o servidor da falha; o job volta para a fila em 30 min.")
+                log.warning("Não consegui avisar o servidor da falha; o job volta para a fila em 2 min.")
+        finally:
+            heartbeat.current_song_id = None
+            heartbeat.poke()
 
 
 if __name__ == "__main__":
