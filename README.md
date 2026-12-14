@@ -41,7 +41,7 @@ winget install Python.Python.3.12
 winget install Gyan.FFmpeg            # o worker usa ffmpeg para gerar os MP3
 ```
 
-Driver da NVIDIA atualizado (a RTX 4060 funciona com CUDA 12.x). Feche e abra o terminal depois de instalar.
+Driver da NVIDIA atualizado (testado com driver 610 e CUDA 13). Feche e abra o terminal depois de instalar.
 
 ### 2. Servidor + site
 
@@ -70,8 +70,8 @@ py -3.12 -m venv .venv
 .venv\Scripts\activate
 
 # PyTorch com CUDA: confira o comando atual em https://pytorch.org/get-started/locally/
-# (Windows, Pip, CUDA 12.x). Exemplo:
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+# (Windows, Pip, CUDA mais recente que o seu driver suporta). Exemplo testado na RTX 4060:
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu130
 
 pip install -e .
 copy .env.example .env
