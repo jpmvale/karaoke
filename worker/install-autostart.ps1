@@ -9,6 +9,6 @@ $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName "KaraokeWorker" -Action $action -Trigger $trigger -Settings $settings `
-    -Description "Worker de separação de stems do karaokê" -Force | Out-Null
+    -Description "Worker de separacao de stems do karaoke" -Force | Out-Null
 Start-ScheduledTask -TaskName "KaraokeWorker"
 Write-Host "Tarefa KaraokeWorker registrada e iniciada. Log em $PSScriptRoot\logs\worker.log"
