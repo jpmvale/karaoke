@@ -2,6 +2,8 @@
 # sem publicar porta no host. O bloco do site fica no Caddyfile compartilhado (repositório vps-infra).
 # Atualizar: envie o código para ~/apps/karaoke e rode
 #   cd ~/apps/karaoke/deploy && IMAGE_TAG=<commit> docker compose -f docker-compose.vps.yml up -d --build
+# O nome do projeto fixa o volume (karaoke_karaoke-data); sem ele o Compose usaria o nome da pasta ("deploy").
+name: karaoke
 services:
   app:
     container_name: karaoke-api
