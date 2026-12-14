@@ -10,9 +10,22 @@ async function json<T>(res: Response): Promise<T> {
 }
 
 export interface LyricsResult {
+  status: "found" | "not_found" | "manual";
   synced: string | null;
   plain: string | null;
   source: { id: number; track: string; artist: string } | null;
+  /** Ajuste de sincronia salvo no servidor, em segundos. */
+  offset: number;
+}
+
+export interface LyricsCandidate {
+  id: number;
+  track: string;
+  artist: string;
+  album: string | null;
+  duration: number;
+  synced: boolean;
+  preview: string;
 }
 
 const send = (method: string, url: string, body?: unknown) =>
@@ -32,6 +45,11 @@ export const api = {
   listSongs: () => fetch("/api/songs").then((r) => json<Song[]>(r)),
   getSong: (id: string) => fetch(`/api/songs/${id}`).then((r) => json<Song>(r)),
   lyrics: (id: string) => fetch(`/api/songs/${id}/lyrics`).then((r) => json<LyricsResult>(r)),
+  searchLyrics: (id: string, q: string) =>
+    fetch(`/api/songs/${id}/lyrics/search?${new URLSearchParams({ q })}`).then((r) => json<LyricsCandidate[]>(r)),
+  setLyrics: (id: string, data: { lrclib_id: number } | { text: string }, offset = 0) =>
+    send("PUT", `/api/songs/${id}/lyrics`, { ...data, offset }).then((r) => json<LyricsResult>(r)),
+  setLyricsOffset: (id: string, offset: number) => send("PUT", `/api/songs/${id}/lyrics/offset`, { offset }).then((r) => json<LyricsResult>(r)),
   updateSong: (id: string, data: { title: string; artist: string }) => send("PATCH", `/api/songs/${id}`, data).then((r) => json<Song>(r)),
   reprocess: (id: string, mode: SeparationMode) => send("POST", `/api/songs/${id}/reprocess`, { mode }).then((r) => json<Song>(r)),
   remove: (id: string) => send("DELETE", `/api/songs/${id}`).then((r) => json<{ ok: true }>(r)),

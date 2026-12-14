@@ -31,3 +31,29 @@ export function activeLine(lines: LyricLine[], t: number): number {
   }
   return ans;
 }
+
+/** Tira as marcações de tempo e linhas vazias: uma linha de texto por linha. */
+export function textLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.replace(TAG, "").trim())
+    .filter(Boolean);
+}
+
+function stamp(t: number): string {
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  return `[${String(m).padStart(2, "0")}:${s.toFixed(2).padStart(5, "0")}]`;
+}
+
+/** Monta um LRC a partir das linhas e dos tempos marcados (linhas sem tempo ficam de fora). */
+export function buildLrc(lines: string[], times: (number | null)[], endTime?: number | null): string {
+  const out: string[] = [];
+  lines.forEach((l, i) => {
+    const t = times[i];
+    if (t != null) out.push(`${stamp(t)} ${l}`);
+  });
+  // Linha vazia no fim: a última frase some quando acaba de ser cantada.
+  if (endTime != null) out.push(stamp(endTime));
+  return out.join("\n");
+}

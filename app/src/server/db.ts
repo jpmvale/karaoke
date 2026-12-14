@@ -43,6 +43,18 @@ const MIGRATIONS = [
    ALTER TABLE songs ADD COLUMN has_cover INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE songs ADD COLUMN album_status TEXT NOT NULL DEFAULT 'pending';
    ALTER TABLE songs ADD COLUMN album_source TEXT;`,
+  `CREATE TABLE lyrics (
+     song_id        TEXT PRIMARY KEY REFERENCES songs (id) ON DELETE CASCADE,
+     status         TEXT NOT NULL CHECK (status IN ('found', 'not_found', 'manual')),
+     synced         TEXT,
+     plain          TEXT,
+     source_id      INTEGER,
+     source_track   TEXT,
+     source_artist  TEXT,
+     sync_offset    REAL NOT NULL DEFAULT 0,
+     updated_by     TEXT REFERENCES users (id) ON DELETE SET NULL,
+     updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+   );`,
 ];
 
 const { user_version: current } = db.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -141,6 +153,65 @@ export const songs = {
   },
   fail(id: string, error: string) {
     db.prepare(`UPDATE songs SET status = 'error', error = ?, claimed_at = NULL WHERE id = ?`).run(error.slice(0, 2000), id);
+  },
+};
+
+// ---------------- Letras ----------------
+
+export interface StoredLyrics {
+  status: "found" | "not_found" | "manual";
+  synced: string | null;
+  plain: string | null;
+  source: { id: number; track: string; artist: string } | null;
+  /** Segundos somados ao tempo da música para casar com a letra (positivo = letra adiantada). */
+  offset: number;
+  updated_at: string;
+}
+
+interface LyricsRow {
+  status: StoredLyrics["status"];
+  synced: string | null;
+  plain: string | null;
+  source_id: number | null;
+  source_track: string | null;
+  source_artist: string | null;
+  sync_offset: number;
+  updated_at: string;
+}
+
+export const lyrics = {
+  get(songId: string): StoredLyrics | undefined {
+    const r = db.prepare(`SELECT * FROM lyrics WHERE song_id = ?`).get(songId) as unknown as LyricsRow | undefined;
+    if (!r) return undefined;
+    return {
+      status: r.status,
+      synced: r.synced,
+      plain: r.plain,
+      source: r.source_id != null ? { id: r.source_id, track: r.source_track ?? "", artist: r.source_artist ?? "" } : null,
+      offset: r.sync_offset,
+      updated_at: r.updated_at,
+    };
+  },
+  save(
+    songId: string,
+    l: Pick<StoredLyrics, "status" | "synced" | "plain" | "source">,
+    offset: number,
+    userId: string | null = null,
+  ) {
+    db.prepare(
+      `INSERT INTO lyrics (song_id, status, synced, plain, source_id, source_track, source_artist, sync_offset, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW})
+       ON CONFLICT (song_id) DO UPDATE SET status = excluded.status, synced = excluded.synced, plain = excluded.plain,
+         source_id = excluded.source_id, source_track = excluded.source_track, source_artist = excluded.source_artist,
+         sync_offset = excluded.sync_offset, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    ).run(songId, l.status, l.synced, l.plain, l.source?.id ?? null, l.source?.track ?? null, l.source?.artist ?? null, offset, userId);
+  },
+  setOffset(songId: string, offset: number) {
+    db.prepare(`UPDATE lyrics SET sync_offset = ? WHERE song_id = ?`).run(offset, songId);
+  },
+  /** Título/artista mudou: a letra guardada pode ser de outra música (mas a manual fica). */
+  forget(songId: string) {
+    db.prepare(`DELETE FROM lyrics WHERE song_id = ? AND status != 'manual'`).run(songId);
   },
 };
 

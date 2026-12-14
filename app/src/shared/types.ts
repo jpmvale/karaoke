@@ -2,8 +2,11 @@ export type SongStatus = "queued" | "processing" | "done" | "error";
 export type SeparationMode = "karaoke" | "full";
 export type Role = "admin" | "user";
 
-/** Stems possíveis. "instrumental" só existe no modo karaokê; no modo completo ele é dividido nos demais. */
-export const STEM_NAMES = ["vocals", "instrumental", "drums", "bass", "guitar", "piano", "other"] as const;
+/**
+ * Stems possíveis. "instrumental" só existe no modo karaokê; no modo completo ele é dividido nos demais.
+ * "backing" (coro) existe quando o worker separa a voz principal dos backing vocals.
+ */
+export const STEM_NAMES = ["vocals", "backing", "instrumental", "drums", "bass", "guitar", "piano", "other"] as const;
 export type StemName = (typeof STEM_NAMES)[number];
 
 export interface Song {

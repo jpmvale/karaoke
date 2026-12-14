@@ -2,6 +2,7 @@ import type { Song, StemName, WorkerStatus } from "../../shared/types.ts";
 
 export const STEM_LABEL: Record<StemName, string> = {
   vocals: "Voz",
+  backing: "Coro",
   instrumental: "Instrumental",
   drums: "Bateria",
   bass: "Baixo",
@@ -12,6 +13,7 @@ export const STEM_LABEL: Record<StemName, string> = {
 
 export const STEM_ICON: Record<StemName, string> = {
   vocals: "🎤",
+  backing: "👥",
   instrumental: "🎼",
   drums: "🥁",
   bass: "🎸",
@@ -22,6 +24,7 @@ export const STEM_ICON: Record<StemName, string> = {
 
 export const STEM_COLOR: Record<StemName, string> = {
   vocals: "#ff4f8b",
+  backing: "#e57bff",
   instrumental: "#8b7bff",
   drums: "#ffb347",
   bass: "#4fd1c5",
