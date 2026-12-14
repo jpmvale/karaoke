@@ -17,6 +17,8 @@ export interface AlbumInfo {
   year: number | null;
   coverUrl: string | null;
   source: "musicbrainz" | "itunes";
+  /** O melhor lançamento achado é ao vivo, coletânea ou não oficial: vale mais o do iTunes, se houver. */
+  weak?: boolean;
 }
 
 // ---------------- utilidades ----------------
@@ -71,10 +73,19 @@ interface MbRecording {
 
 let lastMbCall = 0;
 async function mb<T>(url: string): Promise<T | null> {
-  const wait = lastMbCall + 1100 - Date.now();
-  if (wait > 0) await sleep(wait);
-  lastMbCall = Date.now();
-  return getJson<T>(url);
+  // O MusicBrainz responde 503 com frequência quando o servidor dele está cheio ("currently busy"):
+  // tenta de novo algumas vezes, esperando cada vez mais.
+  for (let attempt = 0; ; attempt++) {
+    const wait = lastMbCall + 1100 - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastMbCall = Date.now();
+    try {
+      return await getJson<T>(url);
+    } catch (e) {
+      if (attempt >= 4 || !/respondeu 503/.test((e as Error).message)) throw e;
+      await sleep(1500 * (attempt + 1));
+    }
+  }
 }
 
 /** Pontua um lançamento: álbum oficial de estúdio, mais antigo, é o "original". */
@@ -122,7 +133,10 @@ async function fromMusicBrainz(artist: string, title: string, duration: number |
   const rgId = rel["release-group"]?.id;
   // A capa do release-group vale para qualquer edição do álbum; o release específico é a reserva.
   const coverUrl = (rgId && (await coverArt(`release-group/${rgId}`))) || (await coverArt(`release/${rel.id}`));
-  return { album: rel.title, year: yearOf(rel.date), coverUrl, source: "musicbrainz" };
+  // Em músicas famosas a busca do MusicBrainz devolve só gravações ao vivo e coletâneas (a de estúdio fica de fora do top 25).
+  const secondary = rel["release-group"]?.["secondary-types"] ?? [];
+  const weak = rel.status !== "Official" || secondary.includes("Live") || secondary.includes("Compilation");
+  return { album: rel.title, year: yearOf(rel.date), coverUrl, source: "musicbrainz", weak };
 }
 
 async function coverArt(path: string): Promise<string | null> {
@@ -156,9 +170,14 @@ async function fromItunes(artist: string, title: string, duration: number | null
       (t) => similar(t.trackName, title) && (!artist || similar(t.artistName, artist)) && t.collectionName,
     );
     if (!hits.length) continue;
+    const coll = (t: ItunesTrack) => t.collectionName ?? "";
     const score = (t: ItunesTrack) =>
-      (/(ao vivo|live|ac[uú]stico|remix|karaoke)/i.test(t.collectionName ?? "") ? 100 : 0) +
-      (duration && t.trackTimeMillis ? Math.abs(t.trackTimeMillis / 1000 - duration) : 0) +
+      (/(ao vivo|live|ac[uú]stico|remix|karaoke)/i.test(coll(t)) ? 100 : 0) +
+      // Coletâneas têm a mesma faixa e a mesma data do álbum original: precisam perder para ele.
+      (/(greatest hits|best of|the essential|collection|selected works|anthology|grandes sucessos|obras[- ]primas|s[ée]rie|hits)/i.test(coll(t)) ? 50 : 0) +
+      (/(deluxe|edition|edi[çc][ãa]o|anniversary|remaster)/i.test(coll(t)) ? 5 : 0) +
+      // Diferença de duração só conta acima de 3s: masters diferentes variam frações de segundo.
+      (duration && t.trackTimeMillis ? Math.max(0, Math.abs(t.trackTimeMillis / 1000 - duration) - 3) : 0) +
       (yearOf(t.releaseDate) ?? 2100) / 100; // empate: o mais antigo
     const t = hits.sort((a, b) => score(a) - score(b))[0];
     return {
@@ -182,7 +201,7 @@ export async function findAlbum(artist: string, title: string, duration: number 
     mbError = e as Error;
     console.warn("[álbum] MusicBrainz falhou:", mbError.message);
   }
-  if (mbInfo?.coverUrl) return mbInfo;
+  if (mbInfo?.coverUrl && !mbInfo.weak) return mbInfo;
 
   let itInfo: AlbumInfo | null = null;
   try {
@@ -192,7 +211,7 @@ export async function findAlbum(artist: string, title: string, duration: number 
     // As duas fontes falharam (rede fora?): sobe o erro para a música continuar pendente.
     if (mbError && !mbInfo) throw e;
   }
-  if (!mbInfo) return itInfo;
+  if (!mbInfo || (mbInfo.weak && itInfo)) return itInfo ?? mbInfo;
   // MusicBrainz achou o álbum mas sem capa: usa a capa do iTunes se for o mesmo álbum.
   if (itInfo?.coverUrl && mbInfo.album && itInfo.album && similar(itInfo.album, mbInfo.album)) {
     return { ...mbInfo, coverUrl: itInfo.coverUrl };
