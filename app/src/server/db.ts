@@ -38,6 +38,11 @@ const MIGRATIONS = [
      current_song_id  TEXT
    );
    INSERT INTO worker_state (id) VALUES (1);`,
+  `ALTER TABLE songs ADD COLUMN album TEXT;
+   ALTER TABLE songs ADD COLUMN year INTEGER;
+   ALTER TABLE songs ADD COLUMN has_cover INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE songs ADD COLUMN album_status TEXT NOT NULL DEFAULT 'pending';
+   ALTER TABLE songs ADD COLUMN album_source TEXT;`,
 ];
 
 const { user_version: current } = db.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -52,15 +57,17 @@ const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
 
 // ---------------- Músicas ----------------
 
-interface SongRow extends Omit<Song, "stems" | "requested_by" | "queue_position"> {
+interface SongRow extends Omit<Song, "stems" | "requested_by" | "queue_position" | "has_cover"> {
   stems: string;
+  has_cover: number;
   requested_by: string | null;
   queue_position: number | null;
 }
-const toSong = (r: SongRow): Song => ({ ...r, stems: JSON.parse(r.stems) as StemName[] });
+const toSong = (r: SongRow): Song => ({ ...r, stems: JSON.parse(r.stems) as StemName[], has_cover: r.has_cover === 1 });
 
 const SELECT_SONGS = `
   SELECT s.id, s.title, s.artist, s.duration, s.mode, s.status, s.error, s.stems, s.created_at,
+         s.album, s.year, s.has_cover, s.album_status,
          u.username AS requested_by,
          CASE WHEN s.status = 'queued'
               THEN (SELECT COUNT(*) FROM songs q WHERE q.status = 'queued' AND q.created_at <= s.created_at)
@@ -89,6 +96,17 @@ export const songs = {
   },
   update(id: string, data: { title: string; artist: string }) {
     db.prepare(`UPDATE songs SET title = ?, artist = ? WHERE id = ?`).run(data.title, data.artist, id);
+  },
+  setAlbum(id: string, info: { album: string | null; year: number | null; hasCover: boolean; source: string } | null) {
+    db.prepare(
+      `UPDATE songs SET album = ?, year = ?, has_cover = ?, album_source = ?, album_status = ? WHERE id = ?`,
+    ).run(info?.album ?? null, info?.year ?? null, info?.hasCover ? 1 : 0, info?.source ?? null, info ? "found" : "not_found", id);
+  },
+  resetAlbum(id: string) {
+    db.prepare(`UPDATE songs SET album_status = 'pending' WHERE id = ?`).run(id);
+  },
+  pendingAlbumLookups(): string[] {
+    return (db.prepare(`SELECT id FROM songs WHERE album_status = 'pending' ORDER BY created_at`).all() as { id: string }[]).map((r) => r.id);
   },
   requeue(id: string, mode: SeparationMode) {
     // Volta para o fim da fila.

@@ -36,6 +36,9 @@ export const api = {
   reprocess: (id: string, mode: SeparationMode) => send("POST", `/api/songs/${id}/reprocess`, { mode }).then((r) => json<Song>(r)),
   remove: (id: string) => send("DELETE", `/api/songs/${id}`).then((r) => json<{ ok: true }>(r)),
   stemUrl: (id: string, stem: string) => `/api/songs/${id}/stems/${stem}`,
+  refreshAlbum: (id: string) => send("POST", `/api/songs/${id}/album`).then((r) => json<Song>(r)),
+  /** O parâmetro v muda quando o álbum muda, para o navegador não mostrar a capa antiga do cache. */
+  coverUrl: (s: Song) => (s.has_cover ? `/api/songs/${s.id}/cover?v=${encodeURIComponent(`${s.album ?? ""}-${s.year ?? ""}`)}` : null),
 
   /** Upload com progresso (fetch ainda não reporta progresso de envio). */
   upload(

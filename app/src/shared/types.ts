@@ -17,6 +17,12 @@ export interface Song {
   stems: StemName[];
   requested_by: string | null;
   created_at: string;
+  /** Dados do álbum (MusicBrainz / iTunes). */
+  album: string | null;
+  year: number | null;
+  has_cover: boolean;
+  /** pending = ainda não buscado; found / not_found = resultado da busca. */
+  album_status: "pending" | "found" | "not_found";
   /** Posição na fila (1 = próxima), só para status "queued". */
   queue_position: number | null;
 }

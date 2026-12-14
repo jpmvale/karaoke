@@ -171,8 +171,10 @@ export function Library({ user, worker }: { user: User; worker: WorkerStatus | n
   );
 }
 
-function Cover({ song, size = "md" }: { song: Song; size?: "sm" | "md" }) {
+export function Cover({ song, size = "md" }: { song: Song; size?: "sm" | "md" }) {
   const h = hue(song.title + song.artist);
+  const url = api.coverUrl(song);
+  if (url) return <img className={`cover cover-${size} cover-img`} src={url} alt={song.album ?? song.title} loading="lazy" />;
   return (
     <div
       className={`cover cover-${size}`}
@@ -209,6 +211,9 @@ function SongCard({ song, user, onChange }: { song: Song; user: User; onChange: 
           {song.title}
         </a>
         <div className="muted small ellipsis">{song.artist || "Artista desconhecido"}</div>
+        <div className="muted small ellipsis album-line" title={song.album ?? undefined}>
+          {song.album ? `${song.album}${song.year ? ` · ${song.year}` : ""}` : "\u00a0"}
+        </div>
         <div className="card-meta">
           <span className={`badge ${song.mode === "full" ? "badge-full" : ""}`}>{song.mode === "full" ? "6 faixas" : "sem voz"}</span>
           <span className="muted small">{fmtTime(song.duration)}</span>
@@ -222,6 +227,7 @@ function SongCard({ song, user, onChange }: { song: Song; user: User; onChange: 
           )}
           {canManage(song, user) && (
             <>
+              <button onClick={() => act(api.refreshAlbum(song.id), "Buscando capa e álbum de novo…")}>Buscar capa e álbum de novo</button>
               <button
                 onClick={() => {
                   const title = prompt("Título", song.title);

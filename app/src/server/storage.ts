@@ -13,6 +13,7 @@ export function songDir(id: string): string {
   return path.join(config.dataDir, "songs", id);
 }
 export const originalPath = (id: string) => path.join(songDir(id), "original.mp3");
+export const coverPath = (id: string) => path.join(songDir(id), "cover.jpg");
 export const stemPath = (id: string, stem: string) => path.join(songDir(id), "stems", `${stem}.mp3`);
 
 export async function saveStream(file: string, body: ReadableStream<Uint8Array>) {
@@ -55,4 +56,15 @@ export async function serveAudio(c: Context, file: string): Promise<Response> {
 
   headers["content-length"] = String(size);
   return new Response(Readable.toWeb(createReadStream(file)) as ReadableStream, { headers });
+}
+
+export async function serveImage(c: Context, file: string): Promise<Response> {
+  try {
+    const { size } = await stat(file);
+    return new Response(Readable.toWeb(createReadStream(file)) as ReadableStream, {
+      headers: { "content-type": "image/jpeg", "content-length": String(size), "cache-control": "private, max-age=86400" },
+    });
+  } catch {
+    return c.json({ error: "sem capa" }, 404);
+  }
 }

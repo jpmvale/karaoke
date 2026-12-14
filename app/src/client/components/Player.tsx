@@ -141,6 +141,7 @@ export function Player({ songId }: { songId: string }) {
       style={{ "--h": h } as React.CSSProperties}
     >
       <div className="stage-bg" />
+      {song && api.coverUrl(song) && <div className="stage-cover-bg" style={{ backgroundImage: `url("${api.coverUrl(song)}")` }} />}
 
       <div className="stage-top">
         <a href="#/" className="btn ghost round" title="Voltar (Esc)">
@@ -148,8 +149,15 @@ export function Player({ songId }: { songId: string }) {
         </a>
         {song && (
           <div className="stage-title">
-            <strong>{song.title}</strong>
-            <span className="muted">{song.artist}</span>
+            {api.coverUrl(song) && <img className="stage-thumb" src={api.coverUrl(song)!} alt="" />}
+            <div className="stage-title-text">
+              <strong>{song.title}</strong>
+              <span className="muted">
+                {song.artist}
+                {song.album && ` · ${song.album}`}
+                {song.year ? ` (${song.year})` : ""}
+              </span>
+            </div>
           </div>
         )}
         <button className="btn ghost round" onClick={fullscreen} title="Tela cheia (F)">

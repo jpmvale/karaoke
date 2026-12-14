@@ -22,8 +22,9 @@ import {
 } from "./auth.ts";
 import { config } from "./config.ts";
 import { songs, users, workerState } from "./db.ts";
+import { backfillAlbums, enqueueAlbumLookup } from "./album.ts";
 import { findLyrics } from "./lyrics.ts";
-import { originalPath, removeSongFiles, saveStream, serveAudio, stemPath } from "./storage.ts";
+import { coverPath, originalPath, removeSongFiles, saveStream, serveAudio, serveImage, stemPath } from "./storage.ts";
 import { STEM_NAMES, type Job, type Role, type SeparationMode, type StemName, type User } from "../shared/types.ts";
 
 const MAX_UPLOAD_BYTES = config.maxUploadMb * 1024 * 1024;
@@ -157,6 +158,7 @@ site.post("/songs", bodyLimit({ maxSize: MAX_UPLOAD_BYTES + 1024 * 1024 }), asyn
   const id = randomUUID();
   await saveStream(originalPath(id), file.stream());
   songs.create({ id, title, artist, duration, mode, userId: c.get("user").id });
+  enqueueAlbumLookup(id);
   return c.json(songs.get(id), 201);
 });
 
@@ -171,7 +173,23 @@ site.patch("/songs/:id", async (c) => {
   if (!canManage(c.get("user"), id)) return c.json({ error: "só quem pediu ou o admin pode editar" }, 403);
   const { title = "", artist = "" } = await c.req.json<{ title?: string; artist?: string }>();
   if (!title.trim()) return c.json({ error: "informe o título" }, 400);
+  const before = songs.get(id)!;
   songs.update(id, { title: title.trim().slice(0, 200), artist: artist.trim().slice(0, 200) });
+  // Mudou título/artista: o álbum pode ser outro.
+  if (before.title !== title.trim() || before.artist !== artist.trim()) {
+    songs.resetAlbum(id);
+    enqueueAlbumLookup(id);
+  }
+  return c.json(songs.get(id));
+});
+
+/** Busca de novo os dados do álbum (ex.: capa errada). */
+site.post("/songs/:id/album", (c) => {
+  const id = c.req.param("id");
+  if (!songs.get(id)) return c.json({ error: "música não encontrada" }, 404);
+  if (!canManage(c.get("user"), id)) return c.json({ error: "só quem pediu ou o admin pode fazer isso" }, 403);
+  songs.resetAlbum(id);
+  enqueueAlbumLookup(id);
   return c.json(songs.get(id));
 });
 
@@ -195,6 +213,7 @@ site.delete("/songs/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+site.get("/songs/:id/cover", (c) => serveImage(c, coverPath(c.req.param("id"))));
 site.get("/songs/:id/stems/:stem", (c) => serveAudio(c, stemPath(c.req.param("id"), c.req.param("stem"))));
 
 site.get("/songs/:id/lyrics", async (c) => {
@@ -256,6 +275,10 @@ if (existsSync("dist/index.html")) {
   app.use("/*", serveStatic({ root: "./dist" }));
   app.get("*", serveStatic({ path: "./dist/index.html" }));
 }
+
+backfillAlbums();
+// Tenta de novo a cada 30 min as buscas que falharam por rede.
+setInterval(backfillAlbums, 30 * 60 * 1000).unref();
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`Servidor do karaokê em http://localhost:${info.port} (dados em ${config.dataDir})`);

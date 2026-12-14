@@ -31,6 +31,14 @@ Os modelos RoFormer são hoje o estado da arte para separar voz, bem acima do De
 continua sendo a opção pronta mais prática para dividir os instrumentos. Os modelos são configuráveis no
 `worker/.env`.
 
+## Letras e álbuns
+
+- **Letra**: LRCLIB (letras sincronizadas por linha).
+- **Álbum, ano e capa**: MusicBrainz (base aberta) com a capa do Cover Art Archive; prefere o
+  lançamento original (álbum oficial mais antigo, sem coletâneas e ao vivo). Se não achar ou não
+  houver capa, usa a iTunes Search API. A busca roda no servidor logo depois do envio; a capa fica
+  salva junto da música. Pelo menu ⋯ da capa dá para buscar de novo.
+
 ## Contas
 
 Só quem tem conta entra. Na primeira vez que o servidor sobe, ele cria o admin com `ADMIN_USERNAME` e
