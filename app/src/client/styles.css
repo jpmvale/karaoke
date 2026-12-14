@@ -223,15 +223,11 @@ details > summary::-webkit-details-marker { display: none; }
 .line-prev { font-size: clamp(1rem, 2.4vw, 1.6rem); color: rgba(255, 255, 255, 0.28); min-height: 1.2em; }
 .line-current {
   font-size: clamp(1.8rem, 5.6vw, 4.4rem);
+  color: #fff;
   filter: drop-shadow(0 4px 30px hsl(var(--h) 90% 60% / 0.55));
   animation: rise 0.35s ease-out;
 }
-/* Cada palavra se preenche da esquerda para a direita (funciona mesmo quando a linha quebra). */
-.word {
-  --p: 0%;
-  background: linear-gradient(90deg, #fff var(--p), rgba(255, 255, 255, 0.42) var(--p));
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-}
+
 .line-current.waiting { background: none; color: rgba(255, 255, 255, 0.6); }
 @keyframes rise { from { opacity: 0.3; transform: translateY(14px) scale(0.97); } }
 .line-next { font-size: clamp(1.2rem, 3.2vw, 2.3rem); color: rgba(255, 255, 255, 0.55); cursor: pointer; }

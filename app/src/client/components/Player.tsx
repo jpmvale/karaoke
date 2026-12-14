@@ -287,7 +287,7 @@ export function Player({ songId }: { songId: string }) {
   );
 }
 
-/** Letra estilo karaokê: linha atual grande com preenchimento progressivo, próximas linhas abaixo. */
+/** Letra linha a linha: a linha atual em destaque, a anterior apagada e as próximas abaixo. */
 function Lyrics({ lines, plain, time, onSeek }: { lines: LyricLine[] | null; plain: string | null; time: number; onSeek: (t: number) => void }) {
   if (lines === null) return <div className="stage-message muted">Buscando letra…</div>;
   if (lines.length === 0) {
@@ -301,14 +301,12 @@ function Lyrics({ lines, plain, time, onSeek }: { lines: LyricLine[] | null; pla
   const i = activeLine(lines, time);
   const cur = i >= 0 ? lines[i] : null;
   const next = lines[i + 1];
-  const curEnd = next ? next.time : (cur?.time ?? 0) + 5;
 
   // Linha vazia (instrumental) ou antes da primeira linha: mostra contagem regressiva.
   const waiting = !cur || !cur.text;
   const untilNext = next ? next.time - time : Infinity;
   const countdown = waiting && untilNext <= 4 && untilNext > 0 ? Math.ceil(untilNext) : null;
 
-  const progress = cur ? Math.min(1, Math.max(0, (time - cur.time) / Math.max(0.5, Math.min(curEnd - cur.time, 8)))) : 0;
   const upcoming = lines.slice(i + 1, i + 3).filter((l) => l.text);
   const prev = i > 0 ? lines[i - 1] : null;
 
@@ -321,7 +319,7 @@ function Lyrics({ lines, plain, time, onSeek }: { lines: LyricLine[] | null; pla
         </p>
       ) : (
         <p className="line line-current">
-          <FilledWords text={cur!.text} progress={progress} />
+          {cur!.text}
         </p>
       )}
       {(waiting ? lines.slice(i + 1).filter((l) => l.text).slice(0, 2) : upcoming).map((l, k) => (
@@ -333,27 +331,3 @@ function Lyrics({ lines, plain, time, onSeek }: { lines: LyricLine[] | null; pla
   );
 }
 
-/** Distribui o progresso da linha pelas palavras, proporcional ao tamanho de cada uma. */
-function FilledWords({ text, progress }: { text: string; progress: number }) {
-  const words = text.split(/\s+/).filter(Boolean);
-  const total = words.reduce((n, w) => n + w.length, 0) || 1;
-  let acc = 0;
-  return (
-    <>
-      {words.map((w, k) => {
-        const start = acc / total;
-        acc += w.length;
-        const end = acc / total;
-        const p = Math.min(1, Math.max(0, (progress - start) / (end - start)));
-        return (
-          <span key={k}>
-            <span className="word" style={{ "--p": `${p * 100}%` } as React.CSSProperties}>
-              {w}
-            </span>
-            {k < words.length - 1 ? " " : ""}
-          </span>
-        );
-      })}
-    </>
-  );
-}
