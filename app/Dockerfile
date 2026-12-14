@@ -14,6 +14,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 COPY --from=build /app/dist ./dist
+# O volume herda o dono desta pasta na primeira montagem: sem isso o usuário "node" não grava no banco.
+RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 EXPOSE 8787
 USER node

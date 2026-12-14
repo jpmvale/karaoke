@@ -11,6 +11,10 @@ services:
       PORT: "8787"
     volumes:
       - karaoke-data:/data
+    # Só para a própria VPS: útil se ela já tiver outro proxy (nginx/Caddy) nas portas 80/443.
+    # Nesse caso suba só o app (`docker compose up -d --build app`) e aponte o proxy existente para 127.0.0.1:8787.
+    ports:
+      - "127.0.0.1:8787:8787"
 
   caddy:
     image: caddy:2
