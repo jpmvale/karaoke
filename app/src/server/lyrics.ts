@@ -85,7 +85,12 @@ export async function getById(id: number): Promise<LrclibTrack | null> {
 }
 
 function stripTimes(lrc: string): string {
-  return lrc.replace(/\[\d{1,3}:\d{1,2}(?:\.\d{1,3})?\]/g, "").trim();
+  return lrc
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\[\d{1,3}:\d{1,2}(?:\.\d{1,3})?\]/g, "").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 function firstLines(text: string, n: number): string {
   return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, n).join(" / ");

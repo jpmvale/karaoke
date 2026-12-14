@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Role, User } from "../../shared/types.ts";
-import { api, randomPassword } from "../lib/api.ts";
+import { api, randomPassword, type Invite } from "../lib/api.ts";
+import { timeAgo } from "../lib/labels.ts";
 import { useToast } from "./Toast.tsx";
 
 export function Users({ me }: { me: User }) {
@@ -10,8 +11,25 @@ export function Users({ me }: { me: User }) {
   const [password, setPassword] = useState(randomPassword);
   const [role, setRole] = useState<Role>("user");
   const [created, setCreated] = useState<{ username: string; password: string } | null>(null);
+  const [invites, setInvites] = useState<Invite[]>([]);
+  const [inviteRole, setInviteRole] = useState<Role>("user");
 
-  const refresh = () => api.listUsers().then(setList, (e: Error) => toast(e.message, "error"));
+  const refresh = () => {
+    api.listUsers().then(setList, (e: Error) => toast(e.message, "error"));
+    api.invites().then(setInvites, () => {});
+  };
+  const inviteUrl = (t: string) => `${location.origin}/#/convite/${t}`;
+  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast("Copiado."), () => prompt("Copie:", text));
+
+  async function newInvite() {
+    try {
+      const inv = await api.createInvite(inviteRole, 7);
+      refresh();
+      copy(`Entre no karaokê pelo link (vale 7 dias, uma pessoa): ${inviteUrl(inv.token)}`);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  }
   useEffect(() => {
     refresh();
   }, []);
@@ -54,7 +72,52 @@ export function Users({ me }: { me: User }) {
   return (
     <section className="narrow">
       <h1>Usuários</h1>
-      <p className="muted">Só quem tem conta entra no site. Crie uma conta e mande o usuário e a senha para a pessoa.</p>
+      <p className="muted">
+        Só quem tem conta entra no site. Mande um link de convite (a pessoa escolhe usuário e senha) ou crie a conta você mesmo: a senha gerada é
+        temporária e a pessoa troca no primeiro acesso.
+      </p>
+
+      <div className="panel form">
+        <h2>Convite por link</h2>
+        <div className="row">
+          <label className="field narrow-field">
+            <span>Papel</span>
+            <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value as Role)}>
+              <option value="user">Usuário</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <button className="btn primary" type="button" onClick={newInvite}>
+            Gerar link e copiar
+          </button>
+        </div>
+        {invites.length > 0 && (
+          <div className="table">
+            {invites.slice(0, 8).map((i) => {
+              const expired = Date.parse(i.expires_at) < Date.now();
+              return (
+                <div key={i.token} className="table-row">
+                  <div className="grow">
+                    <code className="small ellipsis block">…{i.token.slice(-8)}</code>
+                    <div className="muted small">
+                      {i.used_by ? `usado por ${i.used_by} ${timeAgo(i.used_at)}` : expired ? "vencido" : `vale até ${new Date(i.expires_at).toLocaleDateString("pt-BR")}`}
+                      {i.role === "admin" && " · admin"}
+                    </div>
+                  </div>
+                  {!i.used_by && !expired && (
+                    <button className="btn ghost" type="button" onClick={() => copy(inviteUrl(i.token))}>
+                      Copiar link
+                    </button>
+                  )}
+                  <button className="btn ghost icon" type="button" title="Apagar convite" onClick={() => api.deleteInvite(i.token).then(refresh)}>
+                    ✕
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {created && (
         <div className="panel credentials">
@@ -69,7 +132,7 @@ export function Users({ me }: { me: User }) {
               className="btn"
               onClick={() =>
                 navigator.clipboard
-                  .writeText(`Karaokê: ${location.origin}\nUsuário: ${created.username}\nSenha: ${created.password}`)
+                  .writeText(`Karaokê: ${location.origin}\nUsuário: ${created.username}\nSenha temporária: ${created.password} (você escolhe a sua no primeiro acesso)`)
                   .then(() => toast("Copiado."))
               }
             >
@@ -113,7 +176,8 @@ export function Users({ me }: { me: User }) {
           <div key={u.id} className="table-row">
             <span className="avatar">{u.username.slice(0, 1).toUpperCase()}</span>
             <div className="grow">
-              <strong>{u.username}</strong> {u.role === "admin" && <span className="badge">admin</span>}
+              <strong>{u.username}</strong> {u.role === "admin" && <span className="badge">admin</span>}{" "}
+              {u.must_change_password && <span className="badge">senha temporária</span>}
               <div className="muted small">desde {new Date(u.created_at).toLocaleDateString("pt-BR")}</div>
             </div>
             <button className="btn ghost" onClick={() => reset(u)}>

@@ -16,6 +16,11 @@ export class StemPlayer {
   private volumes = new Map<string, number>();
   private muted = new Set<string>();
   private mix: GainNode;
+  /** Saída final da música (depois da mudança de tom). */
+  private out: GainNode;
+  private mic: { stream: MediaStream; source: MediaStreamAudioSourceNode; wet: GainNode; dry: GainNode; monitor: GainNode; bus: GainNode } | null = null;
+  private recorder: MediaRecorder | null = null;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
   private shifter: AudioWorkletNode | null = null;
   private master: HTMLAudioElement | null = null;
   private rate = 1;
@@ -32,7 +37,9 @@ export class StemPlayer {
 
   constructor() {
     this.mix = this.ctx.createGain();
-    this.mix.connect(this.ctx.destination);
+    this.out = this.ctx.createGain();
+    this.out.connect(this.ctx.destination);
+    this.mix.connect(this.out);
   }
 
   get duration(): number {
@@ -111,11 +118,96 @@ export class StemPlayer {
   private route() {
     this.mix.disconnect();
     if (this.shifter && this.semitones !== 0) {
-      this.mix.connect(this.shifter).connect(this.ctx.destination);
+      this.mix.connect(this.shifter).connect(this.out);
     } else {
       this.shifter?.disconnect();
-      this.mix.connect(this.ctx.destination);
+      this.mix.connect(this.out);
     }
+  }
+
+  // ---------- Microfone e gravação ----------
+
+  get micOn(): boolean {
+    return !!this.mic;
+  }
+
+  /**
+   * Liga o microfone com eco (reverb). A voz sai nas caixas só se "ouvir" estiver ligado (com fone,
+   * para não microfonar); a gravação sempre leva a voz.
+   */
+  async enableMic(): Promise<void> {
+    if (this.mic) return;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    await this.ctx.resume();
+    const source = this.ctx.createMediaStreamSource(stream);
+    const bus = this.ctx.createGain();
+    const dry = this.ctx.createGain();
+    const wet = this.ctx.createGain();
+    const reverb = this.ctx.createConvolver();
+    reverb.buffer = impulse(this.ctx, 2.2, 2.5);
+    const monitor = this.ctx.createGain();
+    monitor.gain.value = 0;
+    source.connect(dry).connect(bus);
+    source.connect(reverb).connect(wet).connect(bus);
+    bus.connect(monitor).connect(this.ctx.destination);
+    if (this.recordDest) bus.connect(this.recordDest);
+    this.mic = { stream, source, wet, dry, monitor, bus };
+    this.setEcho(0.35);
+  }
+
+  disableMic() {
+    if (!this.mic) return;
+    for (const t of this.mic.stream.getTracks()) t.stop();
+    this.mic.source.disconnect();
+    this.mic.bus.disconnect();
+    this.mic = null;
+  }
+
+  /** Volume da própria voz nas caixas (0 = não ouvir). */
+  setMonitor(v: number) {
+    this.mic?.monitor.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+  }
+
+  /** Quantidade de eco (0 a 1). */
+  setEcho(v: number) {
+    if (!this.mic) return;
+    this.mic.wet.gain.setTargetAtTime(v * 1.2, this.ctx.currentTime, 0.02);
+    this.mic.dry.gain.setTargetAtTime(1 - v * 0.4, this.ctx.currentTime, 0.02);
+  }
+
+  get recording(): boolean {
+    return this.recorder?.state === "recording";
+  }
+
+  /** Grava a música (como está tocando) junto com o microfone. */
+  startRecording() {
+    if (this.recording) return;
+    this.recordDest = this.ctx.createMediaStreamDestination();
+    this.out.connect(this.recordDest);
+    this.mic?.bus.connect(this.recordDest);
+    const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
+    this.recorder = new MediaRecorder(this.recordDest.stream, type ? { mimeType: type, audioBitsPerSecond: 192_000 } : undefined);
+    this.recorder.start(1000);
+  }
+
+  stopRecording(): Promise<Blob | null> {
+    const rec = this.recorder;
+    if (!rec || rec.state === "inactive") return Promise.resolve(null);
+    const chunks: Blob[] = [];
+    return new Promise((resolve) => {
+      rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      rec.onstop = () => {
+        this.out.disconnect(this.recordDest!);
+        this.mic?.bus.disconnect(this.recordDest!);
+        this.recordDest = null;
+        this.recorder = null;
+        resolve(new Blob(chunks, { type: rec.mimeType || "audio/webm" }));
+      };
+      rec.requestData();
+      rec.stop();
+    });
   }
 
   async play() {
@@ -168,6 +260,8 @@ export class StemPlayer {
 
   dispose() {
     clearInterval(this.syncTimer);
+    this.disableMic();
+    if (this.recorder?.state === "recording") this.recorder.stop();
     for (const el of this.els.values()) {
       el.pause();
       el.removeAttribute("src");
@@ -233,4 +327,15 @@ export class StemPlayer {
     const target = this.muted.has(stem) ? 0 : (this.volumes.get(stem) ?? 1);
     g.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015); // rampa curta evita estalos
   }
+}
+
+/** Resposta ao impulso de uma sala (ruído com decaimento), para o eco do microfone. */
+function impulse(ctx: BaseAudioContext, seconds: number, decay: number): AudioBuffer {
+  const len = Math.floor(ctx.sampleRate * seconds);
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay) * 0.5;
+  }
+  return buf;
 }

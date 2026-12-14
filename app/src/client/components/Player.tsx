@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Song, StemName } from "../../shared/types.ts";
-import { api, type LyricsResult } from "../lib/api.ts";
+import type { Song, StemName, User } from "../../shared/types.ts";
+import { api, type LyricsResult, type PartyEntry } from "../lib/api.ts";
 import { fmtTime, hue, STEM_COLOR, STEM_ICON, STEM_LABEL } from "../lib/labels.ts";
 import { activeLine, buildLrc, parseLrc, textLines, type LyricLine } from "../lib/lrc.ts";
+import { saveBlob } from "../lib/mixdown.ts";
 import { StemPlayer } from "../lib/stemPlayer.ts";
 import { LyricsDialog } from "./LyricsDialog.tsx";
+import { partyHref } from "./Party.tsx";
 import { useToast } from "./Toast.tsx";
 
 const PITCH_KEY = (id: string) => `karaoke:pitch:${id}`;
@@ -12,8 +14,37 @@ const RATES = [0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.2];
 
 type TapSync = { lines: string[]; times: (number | null)[]; idx: number; end: number | null };
 
-export function Player({ songId }: { songId: string }) {
+/** Comando do controle remoto (modo TV). */
+export type RemoteCommand = { type: string; value?: number; stem?: string };
+
+/** Depois de tocar por esse tempo, a música conta como cantada no histórico. */
+const PLAY_COUNT_AFTER_S = 30;
+const NEXT_COUNTDOWN_S = 10;
+
+export function Player({
+  songId,
+  partyEntryId = null,
+  user,
+  remote = null,
+  onExit,
+  onOpenEntry,
+}: {
+  songId: string;
+  partyEntryId?: string | null;
+  user: User;
+  /** Código da sala do modo TV: recebe comandos do celular e envia o estado. */
+  remote?: string | null;
+  /** Modo TV: sair do palco sem mudar de página. */
+  onExit?: () => void;
+  /** Modo TV: abrir a próxima da festa sem mudar de página. */
+  onOpenEntry?: (e: PartyEntry) => void;
+}) {
   const toast = useToast();
+  const [singer, setSinger] = useState<string | null>(null);
+  const [nextUp, setNextUp] = useState<{ entry: PartyEntry; left: number } | null>(null);
+  const [mic, setMic] = useState<{ on: boolean; monitor: number; echo: number; recording: boolean }>({ on: false, monitor: 0, echo: 0.35, recording: false });
+  const playedFor = useRef(0);
+  const counted = useRef(false);
   const [song, setSong] = useState<Song | null>(null);
   const [loading, setLoading] = useState<{ done: number; total: number } | null>({ done: 0, total: 1 });
   const [error, setError] = useState<string | null>(null);
@@ -39,8 +70,23 @@ export function Player({ songId }: { songId: string }) {
   useEffect(() => {
     const player = new StemPlayer();
     playerRef.current = player;
-    player.onEnded = () => setPlaying(false);
+    player.onEnded = () => {
+      setPlaying(false);
+      // Na festa: mostra quem canta em seguida e abre sozinha depois da contagem.
+      if (partyEntryId)
+        api.party().then((list) => list[0] && setNextUp({ entry: list[0], left: NEXT_COUNTDOWN_S }), () => {});
+    };
     let cancelled = false;
+
+    // Veio da fila da festa: guarda quem canta e tira a música da fila (agora ela está tocando).
+    if (partyEntryId) {
+      api.party().then((list) => {
+        const entry = list.find((e) => e.id === partyEntryId);
+        if (!entry || cancelled) return;
+        setSinger(entry.singer);
+        void api.removeFromParty(entry.id);
+      }, () => {});
+    }
 
     (async () => {
       const s = await api.getSong(songId);
@@ -78,7 +124,19 @@ export function Player({ songId }: { songId: string }) {
       cancelled = true;
       player.dispose();
     };
-  }, [songId]);
+  }, [songId, partyEntryId]);
+
+  // Contagem para a próxima música da festa.
+  useEffect(() => {
+    if (!nextUp) return;
+    if (nextUp.left <= 0) {
+      if (onOpenEntry) onOpenEntry(nextUp.entry);
+      else location.hash = partyHref(nextUp.entry);
+      return;
+    }
+    const t = setTimeout(() => setNextUp((n) => n && { ...n, left: n.left - 1 }), 1000);
+    return () => clearTimeout(t);
+  }, [nextUp, onOpenEntry]);
 
   // Tom: guardado por música neste navegador (cada pessoa canta num tom).
   useEffect(() => {
@@ -104,18 +162,26 @@ export function Player({ songId }: { songId: string }) {
   useEffect(() => {
     let raf = 0;
     let n = 0;
+    let last = performance.now();
     const tick = () => {
       const p = playerRef.current;
+      const now = performance.now();
       if (p) {
+        if (p.playing && !p.buffering) playedFor.current += (now - last) / 1000;
+        if (!counted.current && playedFor.current >= PLAY_COUNT_AFTER_S) {
+          counted.current = true;
+          api.registerPlay(songId, singer ?? undefined).catch(() => {});
+        }
         setTime(p.currentTime);
         setBuffering(p.buffering);
         if (++n % 15 === 0) setBuffered(p.buffered);
       }
+      last = now;
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [songId, singer]);
 
   // Esconde os controles quando o mouse fica parado tocando.
   useEffect(() => {
@@ -158,6 +224,54 @@ export function Player({ songId }: { songId: string }) {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void stageRef.current?.requestFullscreen();
   }, []);
+
+  const exit = useCallback(() => {
+    if (onExit) onExit();
+    else location.hash = partyEntryId ? "#/festa" : "#/";
+  }, [onExit, partyEntryId]);
+
+  // ---------- Microfone ----------
+  const toggleMic = useCallback(async () => {
+    const p = playerRef.current;
+    if (!p) return;
+    if (p.micOn) {
+      if (p.recording) {
+        const blob = await p.stopRecording();
+        if (blob) saveBlob(blob, `${song?.title ?? "karaoke"} - gravação.${blob.type.includes("mp4") ? "m4a" : "webm"}`);
+      }
+      p.disableMic();
+      setMic((m) => ({ ...m, on: false, recording: false }));
+      return;
+    }
+    try {
+      await p.enableMic();
+      p.setMonitor(mic.monitor);
+      p.setEcho(mic.echo);
+      setMic((m) => ({ ...m, on: true }));
+    } catch {
+      toast("Não consegui usar o microfone. Libere o acesso no navegador (o site precisa estar em https ou localhost).", "error");
+    }
+  }, [mic.monitor, mic.echo, song, toast]);
+
+  const toggleRecording = useCallback(async () => {
+    const p = playerRef.current;
+    if (!p) return;
+    if (p.recording) {
+      const blob = await p.stopRecording();
+      setMic((m) => ({ ...m, recording: false }));
+      if (blob) {
+        saveBlob(blob, `${song?.title ?? "karaoke"} - gravação.${blob.type.includes("mp4") ? "m4a" : "webm"}`);
+        toast("Gravação salva nos downloads.");
+      }
+    } else {
+      p.startRecording();
+      setMic((m) => ({ ...m, recording: true }));
+      if (!p.playing) {
+        void p.play();
+        setPlaying(true);
+      }
+    }
+  }, [song, toast]);
 
   const changePitch = useCallback((d: number) => setSemitones((s) => Math.max(-6, Math.min(6, s + d))), []);
   const changeRate = useCallback((d: number) => setRate((r) => RATES[Math.max(0, Math.min(RATES.length - 1, RATES.indexOf(r) + d))]), []);
@@ -220,6 +334,69 @@ export function Player({ songId }: { songId: string }) {
     }
   }, [tap, songId, toast]);
 
+  // Modo TV: executa os comandos do celular e manda o estado de volta.
+  useEffect(() => {
+    if (!remote) return;
+    const onCmd = (e: Event) => {
+      const cmd = (e as CustomEvent<RemoteCommand>).detail;
+      const p = playerRef.current;
+      if (!p) return;
+      switch (cmd.type) {
+        case "toggle":
+          toggle();
+          break;
+        case "seek":
+          seek(p.currentTime + (cmd.value ?? 0));
+          break;
+        case "restart":
+          seek(0);
+          break;
+        case "stem":
+          if (cmd.stem) setStemMuted(cmd.stem, !muted[cmd.stem]);
+          break;
+        case "pitch":
+          changePitch(cmd.value ?? 0);
+          break;
+        case "pitch-reset":
+          setSemitones(0);
+          break;
+        case "rate":
+          changeRate(cmd.value ?? 0);
+          break;
+        case "offset":
+          setOffset((o) => Math.round((o + (cmd.value ?? 0)) * 10) / 10);
+          break;
+      }
+    };
+    addEventListener("karaoke:remote", onCmd);
+    return () => removeEventListener("karaoke:remote", onCmd);
+  }, [remote, toggle, seek, setStemMuted, muted, changePitch, changeRate]);
+
+  const remoteState = useRef<Record<string, unknown>>({});
+  remoteState.current = {
+    song_id: songId,
+    title: song?.title,
+    artist: song?.artist,
+    has_cover: song?.has_cover,
+    stems: song?.stems ?? [],
+    muted,
+    playing,
+    time,
+    duration: playerRef.current?.duration || song?.duration || 0,
+    semitones,
+    rate,
+    offset,
+    singer,
+    loading: !!loading,
+  };
+  useEffect(() => {
+    if (!remote) return;
+    const send = () => api.sendState(remote, remoteState.current).catch(() => {});
+    send();
+    const t = setInterval(send, 1000);
+    return () => clearInterval(t);
+  }, [remote]);
+
   // Atalhos de teclado.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -248,7 +425,7 @@ export function Player({ songId }: { songId: string }) {
       else if (e.key === "-" || e.key === "_") changePitch(-1);
       else if (e.key === "]") changeRate(1);
       else if (e.key === "[") changeRate(-1);
-      else if (e.key === "Escape" && !document.fullscreenElement) location.hash = "#/";
+      else if (e.key === "Escape" && !document.fullscreenElement) exit();
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
@@ -269,9 +446,9 @@ export function Player({ songId }: { songId: string }) {
       {song && api.coverUrl(song) && <div className="stage-cover-bg" style={{ backgroundImage: `url("${api.coverUrl(song)}")` }} />}
 
       <div className="stage-top">
-        <a href="#/" className="btn ghost round" title="Voltar (Esc)">
+        <button className="btn ghost round" title="Voltar (Esc)" onClick={exit}>
           ←
-        </a>
+        </button>
         {song && (
           <div className="stage-title">
             {api.coverUrl(song) && <img className="stage-thumb" src={api.coverUrl(song)!} alt="" />}
@@ -282,6 +459,7 @@ export function Player({ songId }: { songId: string }) {
                 {song.album && ` · ${song.album}`}
                 {song.year ? ` (${song.year})` : ""}
               </span>
+              {singer && <span className="singer-tag">🎤 {singer}</span>}
             </div>
           </div>
         )}
@@ -297,9 +475,9 @@ export function Player({ songId }: { songId: string }) {
         {error ? (
           <div className="stage-message">
             <p className="error">{error}</p>
-            <a className="btn" href="#/">
+            <button className="btn" onClick={exit}>
               Voltar
-            </a>
+            </button>
           </div>
         ) : tap ? (
           <TapSyncView tap={tap} playing={playing} />
@@ -313,6 +491,23 @@ export function Player({ songId }: { songId: string }) {
           />
         )}
       </div>
+
+      {nextUp && (
+        <div className="next-up">
+          <div className="muted small">Próxima da festa em {nextUp.left}s</div>
+          <div className="next-up-title">
+            🎤 <strong>{nextUp.entry.singer}</strong> canta <strong>{nextUp.entry.title}</strong>
+          </div>
+          <div className="row">
+            <button className="btn primary" onClick={() => setNextUp({ ...nextUp, left: 0 })}>
+              Começar agora
+            </button>
+            <button className="btn ghost" onClick={() => setNextUp(null)}>
+              Esperar
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="stage-controls">
         {loading && !error ? (
@@ -491,6 +686,55 @@ export function Player({ songId }: { songId: string }) {
               </div>
             </div>
           )}
+          <div className="offset mic-panel">
+            <div className="strip-name">
+              Microfone
+              <button className={`btn chip ${mic.on ? "on" : ""}`} onClick={toggleMic}>
+                🎙️ {mic.on ? "Ligado" : "Ligar"}
+              </button>
+            </div>
+            {mic.on && (
+              <>
+                <label className="mini-slider">
+                  <span>Ouvir minha voz {mic.monitor === 0 ? "(desligado)" : ""}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.01}
+                    value={mic.monitor}
+                    style={{ "--fill": `${(mic.monitor / 1.5) * 100}%` } as React.CSSProperties}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setMic((m) => ({ ...m, monitor: v }));
+                      playerRef.current?.setMonitor(v);
+                    }}
+                  />
+                </label>
+                <label className="mini-slider">
+                  <span>Eco</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={mic.echo}
+                    style={{ "--fill": `${mic.echo * 100}%` } as React.CSSProperties}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setMic((m) => ({ ...m, echo: v }));
+                      playerRef.current?.setEcho(v);
+                    }}
+                  />
+                </label>
+                <p className="muted small">Para ouvir a própria voz, use fone de ouvido (nas caixas o microfone apita).</p>
+              </>
+            )}
+            <button className={`btn ${mic.recording ? "danger" : "ghost"}`} onClick={toggleRecording}>
+              {mic.recording ? "⏹ Parar e salvar gravação" : "⏺ Gravar apresentação"}
+            </button>
+          </div>
+
           <button className="btn ghost" onClick={() => setLyricsDialog(true)}>
             ✎ Letra errada? Trocar ou sincronizar
           </button>

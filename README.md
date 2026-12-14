@@ -1,6 +1,6 @@
 # Karaokê
 
-Karaokê no navegador: quem tem conta envia um MP3, o seu PC separa a voz (e, se quiser, todos os
+Karaokê no navegador: quem tem conta envia uma música (arquivo ou link do YouTube), o seu PC separa a voz (e, se quiser, todos os
 instrumentos) usando a GPU, e o site toca a música sem voz com a letra sincronizada.
 
 ## Como funciona
@@ -130,9 +130,52 @@ O PC só faz conexões de saída, então não precisa abrir porta nenhuma no rot
 
 ## Usando
 
-1. **Pedir música**: clique no botão ou arraste um MP3 para a página. `Artista - Título.mp3` preenche os campos sozinho.
-2. A música entra na fila; o PC separa e devolve. A lista atualiza sozinha.
-3. Clique na capa para cantar. A voz começa mutada (**Voz guia** liga/desliga). O **Mixer** tem volume
-   e mute por faixa e o ajuste de sincronia da letra (salvo por música).
-   Atalhos: **Espaço** tocar/pausar, **←/→** 5s, **V** voz, **M** mixer, **F** tela cheia, **Esc** voltar.
-4. Uma música separada só sem voz pode ganhar **Separar todos os instrumentos** depois, pelo menu ⋯ da capa.
+1. **Pedir música**: envie um arquivo (MP3, FLAC, WAV, M4A, AAC ou OGG; dá para arrastar para a página) ou
+   cole um **link do YouTube**. `Artista - Título.mp3` preenche os campos sozinho. O site recusa arquivos que
+   não são áudio e avisa quando a música já está na biblioteca (mesmo arquivo ou mesmo vídeo).
+2. A música entra na fila com a posição, a etapa atual (voz, instrumentos, coro…) e o tempo estimado, calculado
+   pela média das últimas separações. Quem pediu recebe um aviso (e uma notificação do navegador) quando fica pronta.
+3. Clique na capa para cantar. O player começa a tocar antes de baixar as faixas inteiras. A voz e o coro
+   começam mutados (**Voz guia** e **Coro**). O **Mixer** tem volume e mute por faixa, **tom** (−6 a +6
+   semitons, sem mudar a velocidade), **velocidade** (50% a 120%, sem mudar o tom), a sincronia da letra
+   (salva no servidor, vale para todos) e o **microfone** com eco e gravação da apresentação.
+   Atalhos: **Espaço** tocar/pausar, **←/→** 5s, **V** voz, **B** coro, **-/+** tom, **[/]** velocidade,
+   **M** mixer, **F** tela cheia, **Esc** voltar.
+4. **Letra errada?** No palco, ✎ abre a troca: escolha outro resultado do LRCLIB, cole uma letra ou
+   **sincronize no ritmo** (a música toca e você toca na tela quando cada linha começa). A letra fica guardada
+   no banco.
+5. No ⋯ da capa: favoritar, playlists, pôr na fila da festa, baixar as faixas (ou a mixagem sem voz),
+   separar todos os instrumentos ou separar de novo (com o coro).
+6. **Festa**: monte a fila com quem canta cada música; ao fim de uma, o palco mostra a próxima e abre sozinho.
+   **Modo TV** (menu do usuário): a TV mostra o palco e um código; no celular, **Controle remoto** com o código
+   comanda tudo (tocar, pular, tom, voz, escolher a próxima).
+7. **Pedidos**: lista de desejos para músicas que ninguém enviou; quem tiver o arquivo atende pelo próprio pedido.
+8. O site é instalável no celular (Adicionar à tela inicial).
+
+### Admin
+
+- **Usuários e convites**: link de convite (a pessoa escolhe usuário e senha, vale 7 dias e uma vez) ou conta
+  criada à mão com senha temporária, trocada no primeiro acesso.
+- **Painel**: espaço em disco, tempo médio por separação, erros recentes, PCs conectados, limites por pessoa
+  (pedidos na fila e espaço) e os **modelos de separação** usados pelo worker (voz, instrumentos e coro).
+- Na fila, o admin passa músicas para a frente, reordena e cancela qualquer pedido, inclusive o que está
+  separando.
+
+### Worker: coro, YouTube, vários PCs e atualização automática
+
+- **Coro**: depois da voz, o modelo `BACKING_MODEL` (padrão `mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt`)
+  divide a voz em principal e coro. `BACKING_MODEL=off` desliga.
+- **YouTube**: o worker baixa o áudio com o `yt-dlp` (instalado pelo `pip install -e .`). O YouTube exige um
+  runtime de JavaScript para o yt-dlp: `winget install DenoLand.Deno`.
+- **Vários PCs**: cada worker aparece pelo nome do computador (ou `WORKER_ID`); a fila já distribui as músicas.
+- **Atualização**: com `AUTO_UPDATE=1`, o worker confere a `main` a cada 15 min; entre uma música e outra ele
+  sai, o `start-worker.ps1` faz `git pull` (e reinstala as dependências se o `pyproject.toml` mudou) e o sobe de novo.
+
+## Testes
+
+```bash
+cd app && npm test
+```
+
+Testes da API (contas, fila, worker, permissões, letra, festa, YouTube) e do vocoder de fase. A CI do GitHub
+roda os testes, a checagem de tipos e o build a cada push.

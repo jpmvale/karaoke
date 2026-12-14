@@ -3,6 +3,8 @@
 Modo "karaoke": modelo RoFormer -> vocals + instrumental.
 Modo "full":    RoFormer tira a voz (melhor qualidade de voz disponível) e o htdemucs_6s
                 divide o instrumental em drums, bass, guitar, piano e other.
+Nos dois modos, se houver modelo de coro (BACKING_MODEL), a voz ainda é dividida em
+voz principal ("vocals") e coro ("backing").
 """
 
 import logging
@@ -10,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from audio_separator.separator import Separator
@@ -31,6 +34,9 @@ STEM_ALIASES = {
     "guitar": "guitar",
     "piano": "piano",
     "other": "other",
+    "lead vocals": "vocals",
+    "backing vocals": "other",
+    "karaoke": "instrumental",
 }
 
 
@@ -78,9 +84,22 @@ class StemSeparator:
                 log.warning("Stem não reconhecido: %s", path.name)
         return stems
 
-    def separate(self, audio: Path, mode: str, work_dir: Path) -> dict[str, Path]:
-        """Retorna {nome_do_stem: arquivo_mp3}."""
-        vocal = self._run(self.cfg.vocal_model, audio, work_dir / "vocal")
+    def separate(
+        self,
+        audio: Path,
+        mode: str,
+        work_dir: Path,
+        models: dict[str, str] | None = None,
+        on_stage: Callable[[str], None] = lambda _s: None,
+    ) -> dict[str, Path]:
+        """Retorna {nome_do_stem: arquivo_mp3}. models: escolhas do site ("" = padrão do .env)."""
+        models = models or {}
+        vocal_model = models.get("vocal") or self.cfg.vocal_model
+        multi_model = models.get("multi") or self.cfg.multi_model
+        backing_model = models.get("backing") or self.cfg.backing_model
+
+        on_stage("voice")
+        vocal = self._run(vocal_model, audio, work_dir / "vocal")
         if "vocals" not in vocal or "instrumental" not in vocal:
             # Alguns RoFormers chamam o instrumental de "other".
             if "other" in vocal:
@@ -89,15 +108,36 @@ class StemSeparator:
                 raise RuntimeError(f"O modelo de voz não gerou voz + instrumental: {sorted(vocal)}")
 
         if mode == "full":
+            on_stage("instruments")
             instrumental = vocal["instrumental"].rename(work_dir / "instrumental.wav")
-            multi = self._run(self.cfg.multi_model, instrumental, work_dir / "multi")
+            multi = self._run(multi_model, instrumental, work_dir / "multi")
             # A voz que sobrar no instrumental é resíduo; a voz boa vem do RoFormer.
             multi.pop("vocals", None)
             stems = {"vocals": vocal["vocals"], **multi}
         else:
             stems = vocal
 
+        if backing_model and backing_model.lower() != "off":
+            on_stage("backing")
+            try:
+                stems.update(self._split_backing(backing_model, stems["vocals"], work_dir / "backing"))
+            except Exception as e:  # noqa: BLE001 — sem coro separado a música continua boa
+                log.warning("Não consegui separar o coro (%s): %s", backing_model, e)
+
+        on_stage("encode")
         return {name: to_mp3(path, self.cfg.mp3_bitrate) for name, path in stems.items()}
+
+    def _split_backing(self, model: str, vocals: Path, out_dir: Path) -> dict[str, Path]:
+        """Modelo "karaoke": da faixa de voz tira a voz principal; o que sobra é o coro."""
+        # Cópia: se o modelo falhar, a faixa de voz original continua no lugar.
+        vocals = Path(shutil.copy(vocals, vocals.with_name("voz.wav")))
+        parts = self._run(model, vocals, out_dir)
+        # Nos modelos de karaokê, "Vocals" = voz principal e "Instrumental"/"other" = coro.
+        lead = parts.get("vocals")
+        backing = parts.get("instrumental") or parts.get("other")
+        if not lead or not backing:
+            raise RuntimeError(f"saída inesperada: {sorted(parts)}")
+        return {"vocals": lead, "backing": backing}
 
 
 def to_mp3(wav: Path, bitrate: str) -> Path:

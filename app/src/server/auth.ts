@@ -71,10 +71,16 @@ export async function currentUser(c: Context): Promise<User | undefined> {
   return users.get(userId);
 }
 
+const ALLOWED_WITH_TEMP_PASSWORD = ["/api/me/password", "/api/status"];
+
 /** Rotas do site: exige usuário logado. */
 export const requireUser: MiddlewareHandler<AuthEnv> = async (c, next) => {
   const user = await currentUser(c);
   if (!user) return c.json({ error: "não autenticado" }, 401);
+  // Senha temporária: só deixa trocar a senha (e sair) até a pessoa escolher a dela.
+  if (user.must_change_password && !ALLOWED_WITH_TEMP_PASSWORD.some((p) => c.req.path.endsWith(p))) {
+    return c.json({ error: "troque a senha temporária antes de continuar", code: "must_change_password" }, 403);
+  }
   c.set("user", user);
   return next();
 };

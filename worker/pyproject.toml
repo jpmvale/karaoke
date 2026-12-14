@@ -9,6 +9,8 @@ dependencies = [
   "audioread>=3.0",
   "requests>=2.32",
   "python-dotenv>=1.0",
+  # Pedidos por link do YouTube. O YouTube exige um runtime de JavaScript (Deno) para o yt-dlp.
+  "yt-dlp[default]>=2025.11",
 ]
 
 [project.scripts]
