@@ -127,6 +127,8 @@ const MIGRATIONS = [
      position    REAL NOT NULL,
      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
    );`,
+  // Desde quando o PC está ligado sem interrupção (para o monitoramento saber há quanto tempo ele está parado).
+  `ALTER TABLE workers ADD COLUMN online_since TEXT;`,
 ];
 
 const { user_version: current } = db.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -589,8 +591,9 @@ const ONLINE = `last_seen IS NOT NULL AND last_seen > strftime('%Y-%m-%dT%H:%M:%
 export const workers = {
   heartbeat(id: string, data: { gpu: string | null; currentSongId: string | null; stage?: string | null; version?: string | null }) {
     db.prepare(
-      `INSERT INTO workers (id, last_seen, gpu, current_song_id, version) VALUES (?, ${NOW}, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, gpu = COALESCE(excluded.gpu, gpu),
+      `INSERT INTO workers (id, last_seen, online_since, gpu, current_song_id, version) VALUES (?, ${NOW}, ${NOW}, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET online_since = CASE WHEN ${ONLINE} AND online_since IS NOT NULL THEN online_since ELSE excluded.online_since END,
+         last_seen = excluded.last_seen, gpu = COALESCE(excluded.gpu, gpu),
          current_song_id = excluded.current_song_id, version = COALESCE(excluded.version, version)`,
     ).run(id, data.gpu, data.currentSongId, data.version ?? null);
     if (data.currentSongId) songs.touchClaim(data.currentSongId, data.stage ?? null);

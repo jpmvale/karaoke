@@ -16,6 +16,7 @@ import {
   verifyPassword,
 } from "./auth.ts";
 import { invites, users, workers } from "./db.ts";
+import { appHealth, workerHealth } from "./health.ts";
 import { adminRoutes, USERNAME_RE } from "./routes/admin.ts";
 import { body, clean } from "./routes/common.ts";
 import { libraryRoutes } from "./routes/library.ts";
@@ -39,8 +40,16 @@ function clientIp(c: Context): string {
 }
 
 // ---------- Saúde (sem login) ----------
-// Lida pelo healthcheck do Docker e pelas sondas da VPS; `version` é o commit publicado.
-app.get("/api/health", (c) => c.json({ status: "ok", version: process.env.APP_VERSION ?? "dev" }));
+// Lidas pelo healthcheck do Docker e pelas sondas da VPS; `version` é o commit publicado.
+app.get("/api/health", async (c) => {
+  const h = await appHealth();
+  return c.json({ ...h, version: process.env.APP_VERSION ?? "dev" }, h.status === "ok" ? 200 : 503);
+});
+// PC desligado é normal (200). 503 só quando ele está ligado e as músicas não andam.
+app.get("/api/health/worker", (c) => {
+  const h = workerHealth();
+  return c.json(h, h.status === "ok" ? 200 : 503);
+});
 
 // ---------- Sessão ----------
 app.post("/api/login", async (c) => {

@@ -3,9 +3,12 @@
  * npm test
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 
 const dir = mkdtempSync(path.join(tmpdir(), "karaoke-test-"));
@@ -16,6 +19,7 @@ process.env.ADMIN_PASSWORD = "senha-do-admin";
 process.env.LRCLIB_URL = "http://127.0.0.1:9/api"; // sem rede nos testes
 
 const { app } = await import("../src/server/app.ts");
+const { db } = await import("../src/server/db.ts");
 const { ensureAdmin } = await import("../src/server/auth.ts");
 const { sniffAudio } = await import("../src/server/storage.ts");
 const { normalizeYoutubeUrl, guessFromTitle } = await import("../src/server/youtube.ts");
@@ -323,6 +327,85 @@ describe("importação de biblioteca", () => {
     assert.equal(got.json.requested_by, "admin");
     assert.ok(got.json.bytes > 0);
     assert.equal((await admin.req("GET", `/api/songs/${id}/lyrics`)).json.plain, "oi");
+  });
+});
+
+describe("saúde e backup", () => {
+  const worker = async () => {
+    const r = await app.request("/api/health/worker");
+    return { code: r.status, ...((await r.json()) as { status: string; worker: string; pending: number }) };
+  };
+  const beat = (current_song_id: string | null = null) =>
+    app.request("/api/worker/heartbeat", { method: "POST", headers: W, body: JSON.stringify({ worker_id: "pc-teste", current_song_id }) });
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const clear = () => {
+    db.exec("DELETE FROM songs; DELETE FROM workers;");
+  };
+  const song = (status: string, minutesAgo: number) => {
+    const id = randomUUID();
+    db.prepare(
+      `INSERT INTO songs (id, title, mode, status, created_at, queue_order, started_at, finished_at) VALUES (?, 'x', 'karaoke', ?, ?, ?, ?, ?)`,
+    ).run(
+      id, status, ago(minutesAgo), Date.now() - minutesAgo * 60_000, status === "queued" ? null : ago(minutesAgo), status === "done" ? ago(minutesAgo) : null,
+    );
+    return id;
+  };
+
+  test("backup do banco sai íntegro com o servidor no ar e acusa arquivo faltando", async () => {
+    const dest = path.join(dir, "copia.db");
+    const run = () => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "src/server/backup-db.ts", dest], { env: { ...process.env, DATA_DIR: dir }, encoding: "utf8" });
+    const r = run();
+    assert.equal(r.status, 0, r.stderr);
+    const total = (db.prepare("SELECT COUNT(*) AS n FROM songs").get() as { n: number }).n;
+    assert.match(r.stdout, new RegExp(`^banco copiado: ${total} músicas, \\d+ contas, 0 arquivos faltando`));
+    const copy = new DatabaseSync(dest, { readOnly: true });
+    assert.equal((copy.prepare("SELECT COUNT(*) AS n FROM songs").get() as { n: number }).n, total);
+    copy.close();
+    const { id } = db.prepare("SELECT id FROM songs WHERE status = 'done' LIMIT 1").get() as { id: string };
+    rmSync(path.join(dir, "songs", id, "stems", "vocals.mp3"));
+    assert.match(run().stdout, /1 arquivos faltando/);
+  });
+
+  test("site responde a saúde com a versão", async () => {
+    const r = await app.request("/api/health");
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { status: "ok", problems: [], version: "dev" });
+  });
+
+  test("PC desligado é normal, mesmo com música esperando há dias", async () => {
+    clear();
+    song("queued", 3 * 24 * 60);
+    assert.deepEqual(await worker(), { code: 200, status: "ok", worker: "desligado", pending: 1, last_seen: null });
+  });
+
+  test("PC que acabou de ligar tem tempo de pegar a fila; depois de 10 min sem pegar, alerta", async () => {
+    clear();
+    song("queued", 3 * 24 * 60);
+    await beat();
+    assert.equal((await worker()).worker, "livre");
+    db.exec(`UPDATE workers SET online_since = '${ago(11)}'`);
+    await beat(); // continua ligado: não reinicia a contagem
+    assert.deepEqual([(await worker()).code, (await worker()).worker], [503, "parado"]);
+    db.exec(`UPDATE workers SET last_seen = '${ago(5)}'`);
+    assert.equal((await worker()).worker, "desligado");
+    await beat(); // voltou: a contagem recomeça
+    assert.equal((await worker()).worker, "livre");
+  });
+
+  test("separação que não termina e erros seguidos alertam; um acerto limpa", async () => {
+    clear();
+    await beat();
+    db.exec(`UPDATE workers SET online_since = '${ago(300)}'`);
+    const id = song("processing", 20);
+    assert.deepEqual([(await worker()).code, (await worker()).worker], [200, "separando"]);
+    db.prepare("UPDATE songs SET started_at = ? WHERE id = ?").run(ago(61), id);
+    assert.deepEqual([(await worker()).code, (await worker()).worker], [503, "travado"]);
+    clear();
+    await beat();
+    for (const m of [30, 20, 10]) song("error", m);
+    assert.deepEqual([(await worker()).code, (await worker()).worker], [503, "falhando"]);
+    song("done", 5);
+    assert.equal((await worker()).worker, "livre");
   });
 });
 
