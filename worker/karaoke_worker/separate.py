@@ -99,6 +99,7 @@ class StemSeparator:
         backing_model = models.get("backing") or self.cfg.backing_model
 
         on_stage("voice")
+        audio = to_readable(audio, work_dir)
         vocal = self._run(vocal_model, audio, work_dir / "vocal")
         if "vocals" not in vocal or "instrumental" not in vocal:
             # Alguns RoFormers chamam o instrumental de "other".
@@ -138,6 +139,25 @@ class StemSeparator:
         if not lead or not backing:
             raise RuntimeError(f"saída inesperada: {sorted(parts)}")
         return {"vocals": lead, "backing": backing}
+
+
+# Formatos que o libsndfile (usado pela audio-separator via librosa) abre direto.
+SOUNDFILE_FORMATS = {".wav", ".flac", ".mp3", ".ogg", ".aiff", ".aif"}
+
+
+def to_readable(audio: Path, work_dir: Path) -> Path:
+    """m4a/aac/opus/webm (YouTube, celular) não abrem no libsndfile: decodifica para WAV com o ffmpeg."""
+    if audio.suffix.lower() in SOUNDFILE_FORMATS:
+        return audio
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg não encontrado no PATH")
+    out = work_dir / "entrada.wav"
+    subprocess.run(
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(audio), "-vn", "-ar", "44100", "-ac", "2", str(out)],
+        check=True,
+    )
+    return out
 
 
 def to_mp3(wav: Path, bitrate: str) -> Path:
