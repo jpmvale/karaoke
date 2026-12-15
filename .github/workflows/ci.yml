@@ -32,3 +32,18 @@ jobs:
           python-version: "3.12"
       # Só confere a sintaxe: as dependências (torch, modelos) são pesadas demais para a CI.
       - run: python -m compileall -q worker/karaoke_worker
+
+  # A imagem que vai para a VPS: sobe, responde a saúde e faz a cópia do banco (o backup da VPS usa esse comando).
+  imagem:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t karaoke:ci app
+      - name: Sobe e responde
+        run: |
+          docker run -d --name karaoke -p 8787:8787 -e APP_VERSION=ci -e SESSION_SECRET=ci -e WORKER_TOKEN=ci -e ADMIN_PASSWORD=senha-da-ci karaoke:ci
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8787/api/health | tee /dev/stderr | grep -q '"version":"ci"'
+          curl -fsS http://127.0.0.1:8787/api/health/worker | grep -q desligado
+          docker exec karaoke node --disable-warning=ExperimentalWarning src/server/backup-db.ts /tmp/copia.db
+      - if: failure()
+        run: docker logs karaoke

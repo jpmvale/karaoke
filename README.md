@@ -128,6 +128,22 @@ Para atualizar: `git pull && docker compose up -d --build`.
 Depois, no PC, troque `SERVER_URL` no `worker/.env` para `https://seu-dominio` e reinicie o worker.
 O PC só faz conexões de saída, então não precisa abrir porta nenhuma no roteador.
 
+### A instalação em produção (karaoke.imp-software.cloud)
+
+Roda numa VPS compartilhada com outros apps, atrás do Caddy de lá, com `deploy/docker-compose.vps.yml`. Os scripts da
+VPS (deploy, backup, sondas, alertas) ficam no repositório privado `vps-infra`.
+
+- **Deploy automático**: push na `main` → CI verde → a imagem vai para `ghcr.io/jpmvale/karaoke:<commit>` →
+  `.github/workflows/deploy.yml` pede a troca à VPS por SSH, com uma chave que só sabe publicar. Se o site não
+  responder em 2 min, a VPS volta sozinha para a versão anterior e o workflow fica vermelho. Para publicar à mão:
+  Actions → Deploy → Run workflow. Para desligar: variável `DEPLOY_ENABLED` do repositório diferente de `true`.
+  Secrets usados: `VPS_HOST`, `VPS_DEPLOY_KEY`, `VPS_HOST_KEY`.
+- **Backup**: todo dia, cifrado, fora da VPS. O banco vai inteiro (30 dias); cada música vai uma vez e de novo só
+  quando muda. A cópia do banco com o site no ar é `node src/server/backup-db.ts <destino.db>`.
+- **Monitoramento**: `GET /api/health` (banco, pasta de dados e disco; 503 se algo falhou) e
+  `GET /api/health/worker`. PC desligado é normal e responde 200; 503 só com o PC **ligado** e as músicas sem
+  andar: `parado` (10 min sem pegar a fila), `travado` (mais de 1h na mesma) ou `falhando` (3 erros seguidos).
+
 ### Levar a biblioteca de uma instalação para outra
 
 Para copiar as músicas do servidor local do PC para a VPS (ou entre duas instalações), rode no PC, com o

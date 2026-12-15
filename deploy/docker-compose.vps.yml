@@ -1,14 +1,13 @@
 # Deploy na VPS compartilhada: o app entra na rede "edge" do Caddy que já atende os outros sites,
 # sem publicar porta no host. O bloco do site fica no Caddyfile compartilhado (repositório vps-infra).
-# Atualizar: envie o código para ~/apps/karaoke e rode
-#   cd ~/apps/karaoke/deploy && IMAGE_TAG=<commit> docker compose -f docker-compose.vps.yml up -d --build
+# Quem publica é o .github/workflows/deploy.yml: CI verde na main -> imagem no GHCR -> ~/bin/deploy.sh na VPS.
+# À mão (na VPS): cd ~/apps/karaoke && IMAGE_TAG=<commit> docker compose -f deploy/docker-compose.vps.yml up -d
 # O nome do projeto fixa o volume (karaoke_karaoke-data); sem ele o Compose usaria o nome da pasta ("deploy").
 name: karaoke
 services:
   app:
     container_name: karaoke-api
-    image: karaoke-api:${IMAGE_TAG:?defina IMAGE_TAG com o commit publicado}
-    build: ../app
+    image: ghcr.io/jpmvale/karaoke:${IMAGE_TAG:?defina IMAGE_TAG com o commit publicado}
     restart: unless-stopped
     init: true
     env_file: .env
