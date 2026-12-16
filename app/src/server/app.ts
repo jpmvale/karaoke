@@ -1,18 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import {
   type AuthEnv,
   clearLoginFailures,
+  clientIp,
   currentUser,
   endSession,
   hashPassword,
   loginBlocked,
   registerLoginFailure,
   requireUser,
+  startGuestSession,
   startSession,
+  VISITOR,
   verifyPassword,
 } from "./auth.ts";
 import { invites, users, workers } from "./db.ts";
@@ -27,17 +29,6 @@ import { worker } from "./routes/worker.ts";
 import type { WorkerStatus } from "../shared/types.ts";
 
 export const app = new Hono();
-
-function clientIp(c: Context): string {
-  // Atrás do proxy reverso (Caddy) o IP real vem no X-Forwarded-For.
-  const fwd = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
-  if (fwd) return fwd;
-  try {
-    return getConnInfo(c).remote.address ?? "?";
-  } catch {
-    return "?";
-  }
-}
 
 // ---------- Saúde (sem login) ----------
 // Lidas pelo healthcheck do Docker e pelas sondas da VPS; `version` é o commit publicado.
@@ -75,7 +66,11 @@ app.post("/api/logout", (c) => {
   return c.json({ ok: true });
 });
 
-app.get("/api/me", async (c) => c.json({ user: (await currentUser(c)) ?? null }));
+// O site é aberto: sem sessão, quem abre a página vira um visitante (com limite por IP).
+app.get("/api/me", async (c) => {
+  c.header("cache-control", "no-store");
+  return c.json({ user: (await currentUser(c)) ?? (await startGuestSession(c)) ?? VISITOR });
+});
 
 // ---------- Convites (sem login) ----------
 app.get("/api/invites/:token", (c) => {
@@ -111,7 +106,7 @@ app.post("/api/invites/:token", async (c) => {
 app.route("/api/worker/import", importRoutes);
 app.route("/api/worker", worker);
 
-// ---------- Site (exige login) ----------
+// ---------- Site (aberto; mudanças pedem sessão de conta ou de visitante) ----------
 const site = new Hono<AuthEnv>();
 site.use(requireUser);
 
@@ -130,6 +125,7 @@ site.get("/status", (c) => {
 });
 
 site.post("/me/password", async (c) => {
+  if (c.get("user").guest) return c.json({ error: "visitantes não têm senha" }, 400);
   const { current = "", next = "" } = await body<{ current: string; next: string }>(c);
   const me = users.findForLogin(c.get("user").username);
   if (!me || !(await verifyPassword(current, me.password_hash))) return c.json({ error: "senha atual incorreta" }, 400);

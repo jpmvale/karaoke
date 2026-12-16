@@ -12,7 +12,7 @@ export function Party({ user }: { user: User }) {
   const [list, setList] = useState<PartyEntry[] | null>(null);
   const [songs, setSongs] = useState<Song[]>([]);
   const [query, setQuery] = useState("");
-  const [singer, setSinger] = useState(() => localStorage.getItem("karaoke:singer") ?? user.username);
+  const [singer, setSinger] = useState(() => localStorage.getItem("karaoke:singer") ?? (user.guest ? "" : user.username));
 
   const refresh = useCallback(() => api.party().then(setList, (e: Error) => toast(e.message, "error")), [toast]);
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getSignedCookie, setSignedCookie } from "hono/cookie";
 import { config } from "./config.ts";
@@ -71,12 +72,78 @@ export async function currentUser(c: Context): Promise<User | undefined> {
   return users.get(userId);
 }
 
+export function clientIp(c: Context): string {
+  // Atrás do proxy reverso (Caddy) o IP real vem no X-Forwarded-For.
+  const fwd = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  if (fwd) return fwd;
+  try {
+    return getConnInfo(c).remote.address ?? "?";
+  } catch {
+    return "?";
+  }
+}
+
+// ---------- Visitantes (site aberto, sem senha) ----------
+
+/** Conta eventos por chave (IP) numa janela fixa; hit() devolve false quando passou do limite. */
+export class HitCounter {
+  private hits = new Map<string, { count: number; until: number }>();
+  private readonly max: number;
+  private readonly windowMs: number;
+  constructor(max: number, windowMs: number) {
+    this.max = max;
+    this.windowMs = windowMs;
+  }
+  /** Quanto falta (ms) para liberar, ou 0 se ainda cabe. */
+  retryIn(key: string): number {
+    const h = this.hits.get(key);
+    return this.max > 0 && h && h.until > Date.now() && h.count >= this.max ? h.until - Date.now() : 0;
+  }
+  hit(key: string): boolean {
+    if (this.max <= 0) return true;
+    const now = Date.now();
+    if (this.hits.size > 10_000) for (const [k, h] of this.hits) if (h.until < now) this.hits.delete(k);
+    const h = this.hits.get(key);
+    if (!h || h.until < now) {
+      this.hits.set(key, { count: 1, until: now + this.windowMs });
+      return true;
+    }
+    if (h.count >= this.max) return false;
+    h.count++;
+    return true;
+  }
+}
+
+
+/** Quem ainda não tem sessão: só pode ver (GET). A conta de visitante nasce em /api/me. */
+export const VISITOR: User = { id: "visitante", username: "Visitante", role: "user", created_at: "", must_change_password: false, guest: true };
+
+const guestsByIp = new HitCounter(config.guestsPerIpPerHour, 60 * 60 * 1000);
+
+/** Cria um visitante para este navegador (com limite por IP, contra robôs). */
+export async function startGuestSession(c: Context): Promise<User | undefined> {
+  if (!guestsByIp.hit(clientIp(c))) return undefined;
+  for (let i = 0; i < 5; i++) {
+    const id = randomUUID();
+    const username = `visitante-${randomBytes(3).toString("hex")}`;
+    if (users.findForLogin(username)) continue;
+    users.createGuest(id, username);
+    await startSession(c, id);
+    return users.get(id);
+  }
+  return undefined;
+}
+
 const ALLOWED_WITH_TEMP_PASSWORD = ["/api/me/password", "/api/status"];
 
-/** Rotas do site: exige usuário logado. */
+/** Rotas do site: quem não tem sessão só lê; para mudar algo precisa de sessão (de conta ou de visitante). */
 export const requireUser: MiddlewareHandler<AuthEnv> = async (c, next) => {
   const user = await currentUser(c);
-  if (!user) return c.json({ error: "não autenticado" }, 401);
+  if (!user) {
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") return c.json({ error: "sessão expirada; recarregue a página" }, 401);
+    c.set("user", VISITOR);
+    return next();
+  }
   // Senha temporária: só deixa trocar a senha (e sair) até a pessoa escolher a dela.
   if (user.must_change_password && !ALLOWED_WITH_TEMP_PASSWORD.some((p) => c.req.path.endsWith(p))) {
     return c.json({ error: "troque a senha temporária antes de continuar", code: "must_change_password" }, 403);
@@ -104,6 +171,8 @@ export const requireWorkerToken: MiddlewareHandler = async (c, next) => {
   if (!safeEqual(got, config.workerToken)) return c.json({ error: "token do worker inválido" }, 401);
   return next();
 };
+
+// ---------- Limites por IP ----------
 
 // ---------- Limite de tentativas de login ----------
 

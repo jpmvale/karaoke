@@ -3,10 +3,18 @@ import { app } from "./app.ts";
 import { ensureAdmin } from "./auth.ts";
 import { backfillAlbums } from "./album.ts";
 import { config } from "./config.ts";
-import { songs } from "./db.ts";
+import { songs, users } from "./db.ts";
 import { hashFile, originalPath, songBytes } from "./storage.ts";
 
 await ensureAdmin();
+
+// Visitantes antigos que nunca pediram nada: some com eles uma vez por dia.
+const pruneGuests = () => {
+  const n = users.pruneGuests();
+  if (n) console.log(`${n} visitantes antigos apagados.`);
+};
+pruneGuests();
+setInterval(pruneGuests, 24 * 60 * 60 * 1000).unref();
 
 backfillAlbums();
 // Tenta de novo a cada 30 min as buscas que falharam por rede.

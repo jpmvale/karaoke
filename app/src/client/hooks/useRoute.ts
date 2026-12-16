@@ -10,7 +10,8 @@ export type Route =
   | { name: "wishes" }
   | { name: "tv" }
   | { name: "remote"; code: string | null }
-  | { name: "invite"; token: string };
+  | { name: "invite"; token: string }
+  | { name: "login" };
 
 export function parseRoute(hash: string): Route {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
@@ -21,6 +22,7 @@ export function parseRoute(hash: string): Route {
   if (m) return { name: "invite", token: m[1] };
   m = path.match(/^\/controle(?:\/(\d{4}))?/);
   if (m) return { name: "remote", code: m[1] ?? null };
+  if (path.startsWith("/entrar")) return { name: "login" };
   if (path.startsWith("/usuarios")) return { name: "users" };
   if (path.startsWith("/painel")) return { name: "admin" };
   if (path.startsWith("/conta")) return { name: "account" };

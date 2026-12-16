@@ -7,7 +7,8 @@ import { diskInfo } from "../storage.ts";
 import type { Role } from "../../shared/types.ts";
 import { body, clean, type Env } from "./common.ts";
 
-export const USERNAME_RE = /^[\p{L}\p{N}._-]{2,32}$/u;
+// "visitante-" fica reservado para as contas automáticas do site aberto.
+export const USERNAME_RE = /^(?!visitante-)[\p{L}\p{N}._-]{2,32}$/iu;
 
 export const adminRoutes = new Hono<Env>();
 adminRoutes.use(requireAdmin);

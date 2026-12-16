@@ -28,20 +28,34 @@ export function Header({ user, worker, route, onLogout }: { user: User; worker: 
       </nav>
       <div className="topbar-right">
         <PcStatus worker={worker} />
-        <details className="user-menu">
-          <summary>
-            <span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span>
-            <span className="hide-sm">{user.username}</span>
-          </summary>
-          <div className="menu">
-            <a href="#/tv">📺 Modo TV</a>
-            <a href="#/controle">📱 Controle remoto</a>
-            {isAdmin && <a href="#/painel">⚙️ Painel do admin</a>}
-            {isAdmin && <a href="#/usuarios">👥 Usuários e convites</a>}
-            <a href="#/conta">🔑 Trocar senha</a>
-            <button onClick={() => api.logout().then(onLogout)}>Sair</button>
-          </div>
-        </details>
+        {user.guest ? (
+          <details className="user-menu">
+            <summary>
+              <span className="avatar">♪</span>
+              <span className="hide-sm">Visitante</span>
+            </summary>
+            <div className="menu">
+              <a href="#/tv">📺 Modo TV</a>
+              <a href="#/controle">📱 Controle remoto</a>
+              <a href="#/entrar">🔑 Entrar com conta</a>
+            </div>
+          </details>
+        ) : (
+          <details className="user-menu">
+            <summary>
+              <span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span>
+              <span className="hide-sm">{user.username}</span>
+            </summary>
+            <div className="menu">
+              <a href="#/tv">📺 Modo TV</a>
+              <a href="#/controle">📱 Controle remoto</a>
+              {isAdmin && <a href="#/painel">⚙️ Painel do admin</a>}
+              {isAdmin && <a href="#/usuarios">👥 Usuários e convites</a>}
+              <a href="#/conta">🔑 Trocar senha</a>
+              <button onClick={() => api.logout().then(onLogout)}>Sair</button>
+            </div>
+          </details>
+        )}
       </div>
     </header>
   );

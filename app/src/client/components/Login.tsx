@@ -28,7 +28,7 @@ export function Login({ onLogin }: { onLogin: (u: User) => void }) {
         <div className="brand big">
           <span className="brand-mark">♪</span> Karaokê
         </div>
-        <p className="muted">Entre com a conta que o admin criou para você.</p>
+        <p className="muted">O site é aberto a todos. Entre só se o admin criou uma conta para você.</p>
         <label className="field">
           <span>Usuário</span>
           <input autoFocus autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} />
@@ -41,6 +41,9 @@ export function Login({ onLogin }: { onLogin: (u: User) => void }) {
           {busy ? "Entrando…" : "Entrar"}
         </button>
         {error && <p className="error">{error}</p>}
+        <a href="#/" className="btn ghost block">
+          Voltar sem entrar
+        </a>
       </form>
     </div>
   );

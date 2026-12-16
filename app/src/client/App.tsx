@@ -22,10 +22,13 @@ export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const route = useRoute();
 
+  // O site é aberto: sem conta, /api/me devolve um visitante.
+  const reload = () => void api.me().then((r) => setUser(r.user), () => setUser(null));
+
   useEffect(() => {
-    const load = () => api.me().then((r) => setUser(r.user), () => setUser(null));
-    void load();
-    const onUnauthorized = () => setUser(null);
+    const load = reload;
+    load();
+    const onUnauthorized = load;
     addEventListener("karaoke:unauthorized", onUnauthorized);
     addEventListener("karaoke:must-change-password", load);
     return () => {
@@ -36,11 +39,18 @@ export function App() {
 
   if (user === undefined) return <div className="splash" />;
 
+  const signedIn = !!user && !user.guest;
+  const loggedIn = (u: User) => {
+    setUser(u);
+    location.hash = "#/";
+  };
+
   let content;
-  if (route.name === "invite" && !user) content = <Invite token={route.token} onJoined={setUser} />;
-  else if (!user) content = <Login onLogin={setUser} />;
-  else if (user.must_change_password) content = <Account user={user} forced onChanged={setUser} onLogout={() => setUser(null)} />;
-  else content = <Shell user={user} onLogout={() => setUser(null)} />;
+  if (route.name === "invite" && !signedIn) content = <Invite token={route.token} onJoined={loggedIn} />;
+  else if (route.name === "login" && !signedIn) content = <Login onLogin={loggedIn} />;
+  else if (!user) content = <Login onLogin={loggedIn} />;
+  else if (user.must_change_password) content = <Account user={user} forced onChanged={setUser} onLogout={reload} />;
+  else content = <Shell user={user} onLogout={reload} />;
   return <ToastProvider>{content}</ToastProvider>;
 }
 
@@ -62,7 +72,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
           <Users me={user} />
         ) : route.name === "admin" && isAdmin ? (
           <AdminPanel />
-        ) : route.name === "account" ? (
+        ) : route.name === "account" && !user.guest ? (
           <Account user={user} />
         ) : route.name === "party" ? (
           <Party user={user} />

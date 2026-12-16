@@ -17,6 +17,8 @@ process.env.SESSION_SECRET = "segredo-de-teste-1234567890";
 process.env.WORKER_TOKEN = "token-do-worker";
 process.env.ADMIN_PASSWORD = "senha-do-admin";
 process.env.LRCLIB_URL = "http://127.0.0.1:9/api"; // sem rede nos testes
+process.env.GUEST_REQUESTS_PER_IP_PER_HOUR = "2";
+process.env.GUESTS_PER_IP_PER_HOUR = "3";
 
 const { app } = await import("../src/server/app.ts");
 const { db } = await import("../src/server/db.ts");
@@ -439,5 +441,55 @@ describe("utilitários", () => {
   test("README não ficou para trás nas variáveis do worker", () => {
     const env = readFileSync(new URL("../../worker/.env.example", import.meta.url), "utf8");
     for (const k of ["BACKING_MODEL", "AUTO_UPDATE", "WORKER_TOKEN"]) assert.ok(env.includes(k), k);
+  });
+});
+
+describe("site aberto (visitantes)", () => {
+  test("sem sessão dá para ver a biblioteca, mas não mudar nada", async () => {
+    const anon = new Client();
+    assert.equal((await anon.req("GET", "/api/songs")).status, 200);
+    assert.equal((await anon.req("GET", "/api/status")).status, 200);
+    assert.equal((await anon.upload("Sem sessão", mp3(200))).status, 401);
+  });
+
+  test("abrir o site cria um visitante que pede músicas, com limite por IP", async () => {
+    const v = new Client();
+    const me = await v.req("GET", "/api/me");
+    assert.equal(me.json.user.guest, true);
+    assert.match(me.json.user.username, /^visitante-/);
+    assert.ok(v.cookie, "visitante ganha cookie de sessão");
+    // Visitante não entra pelo login nem aparece na lista de contas.
+    assert.equal((await new Client().login(me.json.user.username, "guest")).status, 401);
+    assert.ok(!(await admin.req("GET", "/api/admin/users")).json.some((u: { guest: boolean }) => u.guest));
+    assert.equal((await v.req("GET", "/api/admin/users")).status, 403);
+
+    const a = await v.upload("Do visitante 1", mp3(210));
+    assert.equal(a.status, 201);
+    assert.equal(a.json.requested_by_id, me.json.user.id);
+    assert.equal((await v.upload("Do visitante 2", mp3(211))).status, 201);
+    // Outro navegador no mesmo IP divide o mesmo limite.
+    const v2 = new Client();
+    await v2.req("GET", "/api/me");
+    const blocked = await v2.upload("Do visitante 3", mp3(212));
+    assert.equal(blocked.status, 429);
+    assert.match(blocked.json.error, /última hora/);
+    // Conta com senha não entra nesse limite.
+    assert.equal((await admin.upload("Do admin depois dos visitantes", mp3(213))).status, 201);
+
+    // Letra das músicas dos outros fica fora do alcance do visitante.
+    assert.equal((await v.req("PUT", `/api/songs/${a.json.id}/lyrics`, { text: "[00:01.00] Minha" })).status, 200);
+    const adminSong = (await admin.req("GET", "/api/songs")).json.find((s: { title: string }) => s.title === "Do admin depois dos visitantes");
+    assert.equal((await v.req("PUT", `/api/songs/${adminSong.id}/lyrics`, { text: "[00:01.00] Vandalismo" })).status, 403);
+    assert.equal((await v.req("DELETE", `/api/songs/${adminSong.id}`)).status, 403);
+    for (const id of [a.json.id, adminSong.id]) await admin.req("DELETE", `/api/songs/${id}`);
+  });
+
+  test("muitos visitantes novos do mesmo IP viram só leitura", async () => {
+    // O teste anterior já criou 2 visitantes neste IP; o limite de teste é 3 por hora.
+    assert.equal((await new Client().req("GET", "/api/me")).json.user.id !== "visitante", true);
+    const c = new Client();
+    const me = await c.req("GET", "/api/me");
+    assert.equal(me.json.user.id, "visitante");
+    assert.equal(c.cookie, "");
   });
 });
