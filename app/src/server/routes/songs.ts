@@ -1,8 +1,8 @@
 /** Músicas: envio, fila, edição, faixas, letra, favoritos e histórico. */
 import { randomUUID } from "node:crypto";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { requireAdmin } from "../auth.ts";
+import { clientIp, HitCounter, requireAdmin } from "../auth.ts";
 import { config } from "../config.ts";
 import { favorites, lyrics, plays, settings, songs, wishes } from "../db.ts";
 import { enqueueAlbumLookup } from "../album.ts";
@@ -28,9 +28,20 @@ const MAX_UPLOAD_BYTES = config.maxUploadMb * 1024 * 1024;
 
 export const songsRoutes = new Hono<Env>();
 
+/** Visitantes sem conta: limite de pedidos por IP, para ninguém lotar a GPU do PC. */
+const guestRequestsByIp = new HitCounter(config.guestRequestsPerIpPerHour, 60 * 60 * 1000);
+
 /** Limites de pedidos e de espaço (o admin não tem limite). */
-function checkLimits(user: User, extraBytes: number): string | null {
+function checkLimits(c: Context<Env>, extraBytes: number): string | null {
+  const user = c.get("user");
   if (user.role === "admin") return null;
+  if (user.guest) {
+    const ip = clientIp(c);
+    const wait = guestRequestsByIp.retryIn(ip);
+    if (wait > 0) {
+      return `você já pediu ${config.guestRequestsPerIpPerHour} músicas na última hora; tente de novo em ${Math.ceil(wait / 60000)} min`;
+    }
+  }
   const s = settings.get();
   const u = songs.usage(user.id);
   if (s.max_pending_per_user > 0 && u.pending >= s.max_pending_per_user) {
@@ -40,6 +51,11 @@ function checkLimits(user: User, extraBytes: number): string | null {
     return `seu espaço acabou (${Math.round(u.bytes / 1024 / 1024)} de ${s.quota_mb_per_user} MB); apague alguma música sua ou peça ao admin`;
   }
   return null;
+}
+
+/** Conta o pedido no limite por IP (só visitantes). */
+function countRequest(c: Context<Env>) {
+  if (c.get("user").guest) guestRequestsByIp.hit(clientIp(c));
 }
 
 songsRoutes.get("/", (c) => c.json(songs.list(c.get("user").id)));
@@ -67,7 +83,7 @@ songsRoutes.post("/", bodyLimit({ maxSize: MAX_UPLOAD_BYTES + 1024 * 1024 }), as
   if (!title) return c.json({ error: "informe o título" }, 400);
   const ext = sniffAudio(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
   if (!ext) return c.json({ error: "esse arquivo não parece ser áudio (aceitamos MP3, FLAC, WAV, M4A, AAC e OGG)" }, 415);
-  const limit = checkLimits(user, file.size);
+  const limit = checkLimits(c, file.size);
   if (limit) return c.json({ error: limit }, 429);
 
   const saved = await saveTempHashed(file.stream());
@@ -80,6 +96,7 @@ songsRoutes.post("/", bodyLimit({ maxSize: MAX_UPLOAD_BYTES + 1024 * 1024 }), as
   const id = randomUUID();
   await moveInto(saved.tmp, originalPath(id, ext));
   songs.create({ id, title, artist, duration, mode, userId: user.id, ext, hash: saved.hash, bytes: saved.bytes });
+  countRequest(c);
   if (wishId) wishes.fulfill(wishId, id);
   enqueueAlbumLookup(id);
   return c.json(songs.get(id, user.id), 201);
@@ -109,10 +126,11 @@ songsRoutes.post("/youtube", async (c) => {
   if (!title) return c.json({ error: "informe o título" }, 400);
   const dup = songs.bySourceUrl(url);
   if (dup) return c.json({ error: `esse vídeo já está na biblioteca: "${dup.title}"`, song_id: dup.id }, 409);
-  const limit = checkLimits(user, 0);
+  const limit = checkLimits(c, 0);
   if (limit) return c.json({ error: limit }, 429);
   const id = randomUUID();
   songs.create({ id, title, artist: clean(b.artist), duration: null, mode: b.mode === "full" ? "full" : "karaoke", userId: user.id, sourceUrl: url, ext: "m4a" });
+  countRequest(c);
   if (b.wish_id) wishes.fulfill(clean(b.wish_id, 64), id);
   return c.json(songs.get(id, user.id), 201);
 });
@@ -162,7 +180,11 @@ songsRoutes.post("/:id/reprocess", async (c) => {
   const { mode } = await body<{ mode: SeparationMode }>(c);
   const next: SeparationMode = mode === "full" ? "full" : "karaoke";
   if (song.status === "done" && next === song.mode && !canManage(user, id)) return c.json({ error: "só quem pediu ou o admin pode separar de novo" }, 403);
+  // Separar de novo também ocupa a GPU: visitante entra no mesmo limite dos pedidos.
+  const limit = user.guest ? checkLimits(c, 0) : null;
+  if (limit) return c.json({ error: limit }, 429);
   songs.requeue(id, next);
+  countRequest(c);
   return c.json(songs.get(id, user.id));
 });
 
@@ -244,9 +266,13 @@ songsRoutes.get("/:id/lyrics/search", async (c) => {
 });
 
 /** Troca a letra: { lrclib_id } escolhe um resultado do LRCLIB; { text } guarda uma letra colada ou sincronizada à mão. */
+/** Letra vale para todo mundo: visitante só mexe na das músicas que ele pediu. */
+const canEditLyrics = (user: User, id: string) => !user.guest || canManage(user, id);
+
 songsRoutes.put("/:id/lyrics", async (c) => {
   const id = c.req.param("id");
   if (!songs.exists(id)) return c.json({ error: "música não encontrada" }, 404);
+  if (!canEditLyrics(c.get("user"), id)) return c.json({ error: "só quem pediu a música ou quem tem conta pode trocar a letra" }, 403);
   const b = await body<{ lrclib_id: number; text: string; offset: number }>(c);
   const offset = Number.isFinite(b.offset) ? Number(b.offset) : 0;
   if (typeof b.lrclib_id === "number") {
@@ -271,6 +297,7 @@ songsRoutes.put("/:id/lyrics/offset", async (c) => {
   const { offset } = await body<{ offset: number }>(c);
   if (typeof offset !== "number" || !Number.isFinite(offset) || Math.abs(offset) > 60) return c.json({ error: "ajuste inválido" }, 400);
   if (!lyrics.get(id)) return c.json({ error: "essa música ainda não tem letra" }, 404);
+  if (!canEditLyrics(c.get("user"), id)) return c.json({ error: "só quem pediu a música ou quem tem conta pode ajustar a sincronia" }, 403);
   lyrics.setOffset(id, Math.round(offset * 100) / 100);
   return c.json(lyrics.get(id));
 });

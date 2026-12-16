@@ -97,7 +97,7 @@ libraryRoutes.post("/party", async (c) => {
   if (!s) return c.json({ error: "música não encontrada" }, 404);
   if (s.status !== "done") return c.json({ error: "essa música ainda não está pronta" }, 409);
   const id = randomUUID();
-  party.add(id, s.id, clean(singer, 60) || c.get("user").username, c.get("user").id);
+  party.add(id, s.id, clean(singer, 60) || (c.get("user").guest ? "Visitante" : c.get("user").username), c.get("user").id);
   broadcastParty();
   return c.json(party.list(), 201);
 });

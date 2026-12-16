@@ -41,10 +41,19 @@ continua sendo a opção pronta mais prática para dividir os instrumentos. Os m
 
 ## Contas
 
-Só quem tem conta entra. Na primeira vez que o servidor sobe, ele cria o admin com `ADMIN_USERNAME` e
-`ADMIN_PASSWORD` do `.env`. Depois disso, o admin cria as contas das outras pessoas em **Usuários**
-(o site gera a senha e um texto pronto para enviar). Qualquer pessoa pode pedir músicas e cantar;
-só quem pediu ou o admin pode editar ou apagar uma música.
+O site é aberto: qualquer pessoa entra sem senha, pede músicas e canta. Cada navegador vira um
+**visitante** (conta automática `visitante-xxxxxx`, guardada num cookie de 30 dias) para ter favoritos,
+playlists e "meus pedidos". Visitantes que nunca pediram música somem depois de 45 dias.
+
+Para não lotar a GPU do PC, visitantes de um mesmo IP pedem no máximo `GUEST_REQUESTS_PER_IP_PER_HOUR`
+músicas por hora (padrão 6, contando separar de novo), e cada IP cria no máximo `GUESTS_PER_IP_PER_HOUR`
+visitantes por hora (padrão 30; passou disso, a pessoa só vê o site). Valem também os limites por pessoa
+do painel (pedidos na fila e espaço). Visitante só troca a letra das músicas que ele mesmo pediu.
+
+Contas com senha continuam existindo para o admin e para quem ele quiser (menu do visitante →
+**Entrar com conta**, ou `#/entrar`). Na primeira vez que o servidor sobe, ele cria o admin com
+`ADMIN_USERNAME` e `ADMIN_PASSWORD` do `.env`. Depois disso, o admin cria outras contas em **Usuários**.
+Contas não têm o limite por IP. Só quem pediu ou o admin pode editar ou apagar uma música.
 
 ## Status do PC
 

@@ -509,24 +509,28 @@ interface UserRow {
   created_at: string;
   password_hash: string;
   must_change_password: number;
+  guest: number;
 }
 
-const USER_COLS = `id, username, role, created_at, must_change_password`;
-const toUser = (r: Omit<UserRow, "password_hash">): User => ({ ...r, must_change_password: r.must_change_password === 1 });
+/** Visitantes (site aberto, sem senha) são contas com este marcador no lugar da senha: nunca entram pelo login. */
+export const GUEST_HASH = "guest";
+const USER_COLS = `id, username, role, created_at, must_change_password, (password_hash = '${GUEST_HASH}') AS guest`;
+const toUser = ({ password_hash: _, ...r }: UserRow): User => ({ ...r, must_change_password: r.must_change_password === 1, guest: r.guest === 1 });
 
 export const users = {
   count(): number {
-    return (db.prepare(`SELECT COUNT(*) AS n FROM users`).get() as { n: number }).n;
+    return (db.prepare(`SELECT COUNT(*) AS n FROM users WHERE password_hash <> '${GUEST_HASH}'`).get() as { n: number }).n;
   },
+  /** Contas com senha (os visitantes ficam de fora). */
   list(): User[] {
-    return (db.prepare(`SELECT ${USER_COLS} FROM users ORDER BY created_at`).all() as unknown as UserRow[]).map(toUser);
+    return (db.prepare(`SELECT ${USER_COLS} FROM users WHERE password_hash <> '${GUEST_HASH}' ORDER BY created_at`).all() as unknown as UserRow[]).map(toUser);
   },
   get(id: string): User | undefined {
     const r = db.prepare(`SELECT ${USER_COLS} FROM users WHERE id = ?`).get(id) as unknown as UserRow | undefined;
     return r && toUser(r);
   },
   findForLogin(username: string): (User & { password_hash: string }) | undefined {
-    const r = db.prepare(`SELECT * FROM users WHERE username = ?`).get(username) as unknown as UserRow | undefined;
+    const r = db.prepare(`SELECT *, (password_hash = '${GUEST_HASH}') AS guest FROM users WHERE username = ?`).get(username) as unknown as UserRow | undefined;
     return r && { ...toUser(r), password_hash: r.password_hash };
   },
   create(u: { id: string; username: string; passwordHash: string; role: Role; mustChange?: boolean }) {
@@ -540,6 +544,21 @@ export const users = {
   },
   remove(id: string) {
     db.prepare(`DELETE FROM users WHERE id = ?`).run(id);
+  },
+  /** Visitante anônimo: um por navegador, para favoritos, playlists e "meus pedidos". */
+  createGuest(id: string, username: string) {
+    db.prepare(`INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, '${GUEST_HASH}', 'user')`).run(id, username);
+  },
+  /** Apaga visitantes antigos que nunca pediram música (o cookie dura 30 dias). */
+  pruneGuests(days = 45): number {
+    return Number(
+      db
+        .prepare(
+          `DELETE FROM users WHERE password_hash = '${GUEST_HASH}' AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+             AND NOT EXISTS (SELECT 1 FROM songs WHERE requested_by = users.id)`,
+        )
+        .run(`-${days} days`).changes,
+    );
   },
 };
 

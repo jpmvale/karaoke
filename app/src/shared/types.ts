@@ -54,6 +54,8 @@ export interface User {
   created_at: string;
   /** Senha temporária (criada pelo admin): precisa trocar antes de usar o site. */
   must_change_password: boolean;
+  /** Visitante sem conta (o site é aberto); pode pedir músicas, mas não tem senha nem painel. */
+  guest: boolean;
 }
 
 /** Um PC com GPU que separa as músicas. */

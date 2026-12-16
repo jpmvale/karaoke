@@ -26,7 +26,7 @@ export function SongSheet({
 }) {
   const toast = useToast();
   const [view, setView] = useState<View>("main");
-  const [singer, setSinger] = useState(user.username);
+  const [singer, setSinger] = useState(user.guest ? (localStorage.getItem("karaoke:singer") ?? "") : user.username);
   const [title, setTitle] = useState(song.title);
   const [artist, setArtist] = useState(song.artist);
   const [newPlaylist, setNewPlaylist] = useState("");
