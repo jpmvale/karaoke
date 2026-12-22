@@ -23,6 +23,7 @@ process.env.GUESTS_PER_IP_PER_HOUR = "3";
 const { app } = await import("../src/server/app.ts");
 const { db } = await import("../src/server/db.ts");
 const { ensureAdmin } = await import("../src/server/auth.ts");
+const { pickStudioAlbum } = await import("../src/server/album.ts");
 const { sniffAudio } = await import("../src/server/storage.ts");
 const { normalizeYoutubeUrl, guessFromTitle } = await import("../src/server/youtube.ts");
 const { parseLrc, buildLrc, textLines } = await import("../src/client/lib/lrc.ts");
@@ -293,6 +294,26 @@ describe("YouTube", () => {
     while (job.id !== r.json.id);
     assert.equal(job.source_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
     assert.equal(job.original_url, "");
+  });
+});
+
+describe("álbum da música", () => {
+  const rel = (id: string, group: string, date: string, type = "Album", secondary: string[] = [], status = "Official") => ({
+    id, title: group, date, status, "release-group": { id: group, "primary-type": type, "secondary-types": secondary },
+  });
+  const recs = (...releases: ReturnType<typeof rel>[]) => [{ id: "r", title: "x", releases }];
+
+  test("prefere o álbum de estúdio com mais edições e usa o ano da primeira", () => {
+    const got = pickStudioAlbum(recs(rel("a", "Bônus", "1980"), rel("b", "Original", "2011"), rel("c", "Original", "1991"), rel("d", "Original", "")));
+    assert.equal(got?.rel.title, "Original");
+    assert.equal(got?.year, 1991);
+  });
+
+  test("ignora single, ao vivo, coletânea e não oficial", () => {
+    assert.equal(
+      pickStudioAlbum(recs(rel("a", "S", "1982", "Single"), rel("b", "L", "1985", "Album", ["Live"]), rel("c", "C", "1990", "Album", ["Compilation"]), rel("d", "B", "1983", "Album", [], "Bootleg"))),
+      null,
+    );
   });
 });
 

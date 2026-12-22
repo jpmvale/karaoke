@@ -17,7 +17,7 @@ export interface AlbumInfo {
   year: number | null;
   coverUrl: string | null;
   source: "musicbrainz" | "itunes";
-  /** O melhor lançamento achado é ao vivo, coletânea ou não oficial: vale mais o do iTunes, se houver. */
+  /** O melhor lançamento achado não é um álbum de estúdio oficial: vale mais o do iTunes, se houver. */
   weak?: boolean;
 }
 
@@ -55,14 +55,14 @@ const yearOf = (date?: string | null) => (date && /^\d{4}/.test(date) ? Number(d
 
 // ---------------- MusicBrainz ----------------
 
-interface MbRelease {
+export interface MbRelease {
   id: string;
   title: string;
   status?: string;
   date?: string;
   "release-group"?: { id: string; "primary-type"?: string; "secondary-types"?: string[] };
 }
-interface MbRecording {
+export interface MbRecording {
   id: string;
   title: string;
   score?: number;
@@ -105,13 +105,37 @@ function releaseScore(r: MbRelease): number {
   return s;
 }
 
-async function fromMusicBrainz(artist: string, title: string, duration: number | null): Promise<AlbumInfo | null> {
+/** Álbum de estúdio oficial: singles, EPs, ao vivo e coletâneas costumam ter outra capa. */
+function isStudioAlbum(r: MbRelease): boolean {
+  const rg = r["release-group"];
+  return r.status === "Official" && rg?.["primary-type"] === "Album" && !(rg["secondary-types"] ?? []).length;
+}
+
+/** O álbum de estúdio com mais edições entre as gravações achadas (empate: o mais antigo), com o ano da primeira edição. */
+export function pickStudioAlbum(recs: MbRecording[]): { rel: MbRelease; year: number | null } | null {
+  const groups = new Map<string, { rel: MbRelease; year: number | null; editions: number }>();
+  for (const rel of recs.flatMap((r) => r.releases ?? [])) {
+    const id = rel["release-group"]?.id;
+    if (!id || !isStudioAlbum(rel)) continue;
+    const year = yearOf(rel.date);
+    const g = groups.get(id);
+    if (!g) groups.set(id, { rel, year, editions: 1 });
+    else {
+      g.editions++;
+      if (year && (!g.year || year < g.year)) Object.assign(g, { rel, year });
+    }
+  }
+  // Contar as edições descarta discos soltos que trazem a faixa como bônus ou por erro de cadastro.
+  return [...groups.values()].sort((x, y) => y.editions - x.editions || (x.year ?? 9999) - (y.year ?? 9999))[0] ?? null;
+}
+
+async function searchRecordings(artist: string, title: string, duration: number | null, filter: string, limit: number): Promise<MbRecording[]> {
   const esc = (s: string) => s.replace(/["\\]/g, " ");
-  const q = artist ? `recording:"${esc(title)}" AND artist:"${esc(artist)}"` : `recording:"${esc(title)}"`;
+  const q = (artist ? `recording:"${esc(title)}" AND artist:"${esc(artist)}"` : `recording:"${esc(title)}"`) + filter;
   const data = await mb<{ recordings: MbRecording[] }>(
-    `https://musicbrainz.org/ws/2/recording?fmt=json&limit=25&query=${encodeURIComponent(q)}`,
+    `https://musicbrainz.org/ws/2/recording?fmt=json&limit=${limit}&query=${encodeURIComponent(q)}`,
   );
-  const recs = (data?.recordings ?? []).filter(
+  return (data?.recordings ?? []).filter(
     (r) =>
       (r.score ?? 0) >= 70 &&
       similar(r.title, title) &&
@@ -119,24 +143,32 @@ async function fromMusicBrainz(artist: string, title: string, duration: number |
       // Duração parecida (±15s) quando as duas são conhecidas: evita versões ao vivo/remix.
       (!duration || !r.length || Math.abs(r.length / 1000 - duration) <= 15),
   );
+}
 
+async function fromMusicBrainz(artist: string, title: string, duration: number | null): Promise<AlbumInfo | null> {
+  // Primeiro só álbuns oficiais: em músicas famosas, centenas de gravações ao vivo empurram a de estúdio para fora da busca geral.
+  const studio = pickStudioAlbum(
+    await searchRecordings(artist, title, duration, " AND status:official AND primarytype:album AND NOT comment:live", 100),
+  );
+  if (studio) return { album: studio.rel.title, year: studio.year, coverUrl: await releaseCover(studio.rel), source: "musicbrainz" };
+
+  // Sem álbum de estúdio: o melhor lançamento que houver (single, EP, ao vivo, coletânea), que perde para o do iTunes.
   let best: { rel: MbRelease; score: number } | null = null;
-  for (const rec of recs) {
+  for (const rec of await searchRecordings(artist, title, duration, "", 25)) {
     for (const rel of rec.releases ?? []) {
       const score = releaseScore(rel);
       if (!best || score > best.score) best = { rel, score };
     }
   }
   if (!best) return null;
-
   const { rel } = best;
+  return { album: rel.title, year: yearOf(rel.date), coverUrl: await releaseCover(rel), source: "musicbrainz", weak: !isStudioAlbum(rel) };
+}
+
+/** A capa do release-group vale para qualquer edição do álbum; o release específico é a reserva. */
+async function releaseCover(rel: MbRelease): Promise<string | null> {
   const rgId = rel["release-group"]?.id;
-  // A capa do release-group vale para qualquer edição do álbum; o release específico é a reserva.
-  const coverUrl = (rgId && (await coverArt(`release-group/${rgId}`))) || (await coverArt(`release/${rel.id}`));
-  // Em músicas famosas a busca do MusicBrainz devolve só gravações ao vivo e coletâneas (a de estúdio fica de fora do top 25).
-  const secondary = rel["release-group"]?.["secondary-types"] ?? [];
-  const weak = rel.status !== "Official" || secondary.includes("Live") || secondary.includes("Compilation");
-  return { album: rel.title, year: yearOf(rel.date), coverUrl, source: "musicbrainz", weak };
+  return (rgId && (await coverArt(`release-group/${rgId}`))) || (await coverArt(`release/${rel.id}`));
 }
 
 async function coverArt(path: string): Promise<string | null> {
@@ -174,7 +206,10 @@ async function fromItunes(artist: string, title: string, duration: number | null
     const score = (t: ItunesTrack) =>
       (/(ao vivo|live|ac[uú]stico|remix|karaoke)/i.test(coll(t)) ? 100 : 0) +
       // Coletâneas têm a mesma faixa e a mesma data do álbum original: precisam perder para ele.
-      (/(greatest hits|best of|the essential|collection|selected works|anthology|grandes sucessos|obras[- ]primas|s[ée]rie|hits)/i.test(coll(t)) ? 50 : 0) +
+      (/(greatest hits|best of|the essential|collection|album classics|selected works|anthology|grandes sucessos|obras[- ]primas|s[ée]rie|hits)/i.test(coll(t)) ? 50 : 0) +
+      // Single e EP têm capa própria; trilha de filme e disco só com o nome do artista perdem para o álbum da música.
+      (/\s-\ssingle$/i.test(coll(t)) ? 20 : /\s-\sep$/i.test(coll(t)) ? 3 : 0) +
+      (/(soundtrack|trilha sonora)/i.test(coll(t)) || (artist && norm(coll(t)) === norm(t.artistName)) ? 10 : 0) +
       (/(deluxe|edition|edi[çc][ãa]o|anniversary|remaster)/i.test(coll(t)) ? 5 : 0) +
       // Diferença de duração só conta acima de 3s: masters diferentes variam frações de segundo.
       (duration && t.trackTimeMillis ? Math.max(0, Math.abs(t.trackTimeMillis / 1000 - duration) - 3) : 0) +
@@ -209,8 +244,10 @@ export async function findAlbum(artist: string, title: string, duration: number 
   } catch (e) {
     console.warn("[álbum] iTunes falhou:", (e as Error).message);
     // As duas fontes falharam (rede fora?): sobe o erro para a música continuar pendente.
-    if (mbError && !mbInfo) throw e;
+    if (mbError) throw e;
   }
+  // MusicBrainz fora do ar e nada no iTunes não quer dizer que o álbum não existe: continua pendente.
+  if (mbError && !itInfo) throw mbError;
   if (!mbInfo || (mbInfo.weak && itInfo)) return itInfo ?? mbInfo;
   // MusicBrainz achou o álbum mas sem capa: usa a capa do iTunes se for o mesmo álbum.
   if (itInfo?.coverUrl && mbInfo.album && itInfo.album && similar(itInfo.album, mbInfo.album)) {
